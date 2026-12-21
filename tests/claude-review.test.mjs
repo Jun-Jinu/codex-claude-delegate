@@ -239,15 +239,18 @@ test('rejects credential/provider overrides without disclosing values', () => {
   assert.equal(checkedEnvironment({ PATH: 'test' }).PATH, 'test');
 });
 
-test('CLI arguments disable tool access, MCP, hooks, settings and persistence', () => {
-  const args = buildArguments('opus');
+for (const mode of ['review', 'implement']) test(mode + ' enables extensions with automatic permission checks', () => {
+  const args = buildArguments('opus', mode);
   assert.equal(args[args.indexOf('--model') + 1], 'opus');
-  assert.equal(args[args.indexOf('--tools') + 1], '');
-  assert.equal(args[args.indexOf('--setting-sources') + 1], '');
-  assert.deepEqual(JSON.parse(args[args.indexOf('--mcp-config') + 1]), { mcpServers: {} });
+  assert.equal(args[args.indexOf('--tools') + 1], 'Skill,ToolSearch,WaitForMcpServers');
+  assert.equal(args[args.indexOf('--setting-sources') + 1], 'user');
+  assert.equal(args[args.indexOf('--permission-mode') + 1], 'auto');
+  assert(!args.includes('--strict-mcp-config'));
+  assert(!args.includes('--disable-slash-commands'));
+  assert(args.includes('--append-system-prompt'));
   assert(JSON.parse(args[args.indexOf('--settings') + 1]).disableAllHooks);
   assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]).claudeMdExcludes, ['**/*']);
-  assert(args.includes('--restricted'));
+  assert(!args.includes('--restricted'));
   assert(args.includes('--no-session-persistence'));
   assert(!args.includes('--bare'));
   assert(!args.includes('--dangerously-skip-permissions'));
@@ -288,7 +291,7 @@ test('end-to-end fake CLI uses the configured model and blocks escalation', asyn
       let input=''; for await (const chunk of process.stdin) input+=chunk;
       if(!input.includes('Global: Korean commits') || !input.includes('Scoped override')) process.exit(3);
       const args=process.argv.slice(2);
-      if(args[args.indexOf('--tools')+1]!=='' || args.includes('--bare')) process.exit(4);
+      if(!args[args.indexOf('--tools')+1].includes('Skill') || process.env.ENABLE_CLAUDEAI_MCP_SERVERS!=='true' || args.includes('--bare')) process.exit(4);
       const model=args[args.indexOf('--model')+1];
       console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,structured_output:{outcome:'reviewed',evidence:'검토 완료',findings:[]},modelUsage:{[model+'-resolved']:{}}}));
     }
@@ -972,7 +975,7 @@ test('saved sessions fork from a completed parent within the same contract and u
   const f = orchestrationFixture(t, `
     const args = process.argv.slice(2), option = name => args[args.indexOf(name) + 1];
     const id = option('--session-id');
-    if (args.includes('--no-session-persistence') || !args.includes('--restricted')) process.exit(8);
+    if (args.includes('--no-session-persistence') || !args.includes('--append-system-prompt')) process.exit(8);
     if (packet.handoff) {
       if (!args.includes('--fork-session') || option('--resume') !== packet.handoff ||
           !packet.files.some(f => f.content === 'updated source')) process.exit(9);
@@ -1071,6 +1074,8 @@ test('usage reads the five-hour limit without updating or running a model turn',
   assert.deepEqual(logged.map(args => args[0]), ['auth', '-p', 'auth', '-p', 'auth', '-p']);
   for (const args of logged.filter(args => args[0] === '-p')) {
     assert.equal(args.at(-1), '/usage');
+    assert(args.includes('--restricted'));
+    assert(args.includes('--strict-mcp-config'));
     assert.equal(args[args.indexOf('--output-format') + 1], 'json');
     assert.equal(args[args.indexOf('--tools') + 1], '');
     assert(args.includes('--no-session-persistence'));
