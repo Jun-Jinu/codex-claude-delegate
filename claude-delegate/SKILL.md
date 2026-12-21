@@ -1,11 +1,29 @@
 ---
 name: claude-delegate
-description: Delegate scoped implementation or code review to the user's Claude Code subscription, including parallel sessions and follow-ups. Check the subscription's remaining five-hour usage on request.
+description: Create editable private Claude Design artifact canvases for UI mockups. Delegate scoped implementation or code review to the user's Claude Code subscription, including parallel sessions and follow-ups. Check the subscription's remaining five-hour usage on request.
 ---
 
-# Claude에게 개발 작업 위임
+# Claude에게 구현, 검토, 디자인 위임
 
 “Claude에게 이 버그 수정을 맡겨줘”, “클로드로 이 변경을 리뷰해줘” 또는 `$claude-delegate`와 함께 지정된 작업을 받으면 Codex가 작업 준비부터 결과 검증·통합까지 맡는다. 위임 요청은 해당 작업에 필요한 파일·적용 지침을 사용자의 Anthropic Claude Code 구독 세션으로 보내는 권한을 포함한다. 같은 작업에서 이미 허용한 범위를 다시 묻지 않는다. 스킬 설치·수정이나 일반 개발 요청만으로 외부 전송을 시작하지 않는다.
+
+## 디자인 모드
+
+Claude Artifacts 캔버스에 UI 시안을 만들어 달라는 요청에 사용한다. 검토만 요청한 경우 생성하지 않는다. 사용자에게 허용된 시안 설명만 보내고 프로젝트 파일, 비밀값과 고객 정보는 제외한다. 이 명령은 구현 및 검토 패킷과 별개로 동작한다.
+
+```text
+node <skill>/scripts/claude-review.mjs design --request <design.json>
+```
+
+UTF-8 JSON을 표준 입력으로 보낼 때는 `--request -`를 쓴다. authorization에는 실제 요청을, brief에는 화면과 문구, 서로 다른 시안 수와 제약을 넣는다.
+
+```json
+{"authorization":"클로드 디자인 캔버스에 독서 앱 시안 두 개를 만들어줘","brief":"한 비공개 캔버스에 한국어 독서 앱 홈 화면 두 안을 서로 다른 아트보드로 작성한다."}
+```
+
+디자인 전용 자식 프로세스에서 Claude Code의 아티팩트를 사용한다. 기본은 새 비공개 캔버스 하나다. 외부 공유 금지. 임시 MCP stage_design은 canvas.json 및 .dc.html 파일만 준비한다. 디자인 생성에는 Claude 구독과 아티팩트 사용 권한이 필요하다. 사용자의 비활성화 설정은 변경하지 않는다.
+
+실행 폴더의 result.json과 events.jsonl에서 실제 publish_files 결과를 대조한다. pending_verification이면 사용자 지정 브라우저에서 url을 열어 편집 가능한 아트보드와 요청한 화면이 표시되는지 확인한다. 빈 캔버스나 링크만으로 성공 처리하지 않는다. blocked 또는 failed이면 원인을 확인한다. 같은 시안의 미완료 작업을 이어갈 때만 resumeRun에 이전 실행 폴더 절대 경로를 넣고 brief에 남은 작업을 명시한다. 기존 아트보드의 덮어쓰기는 명시적 요청이 있어야 한다. 인증, 할당량, 업데이트, 시간 초과 오류는 자동 재시도하지 않는다.
 
 ## 작업 준비
 

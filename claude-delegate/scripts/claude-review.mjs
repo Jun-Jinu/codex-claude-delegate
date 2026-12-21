@@ -891,6 +891,107 @@ function recordVerification(directory, request) {
   return { ...record, verificationFile };
 }
 
+// Only native tool results are evidence. A link in the final answer can point to an empty canvas.
+export function designOutcome(events, target) {
+  const parts = events.flatMap(event => event.message?.content ?? []);
+  const replies = new Map(parts.filter(p => p.type === 'tool_result' && !p.is_error)
+    .map(p => [p.tool_use_id, p.content]));
+  let url = target ?? null;
+  let status = 'blocked';
+  for (const call of parts) {
+    if (call.type !== 'tool_use' || !['mcp__claude-artifacts__create_from_type', 'mcp__claude-artifacts__publish_files'].includes(call.name)) continue;
+    const content = replies.get(call.id);
+    if (!Array.isArray(content)) continue;
+    for (const item of content) {
+      if (item.type !== 'text' || !item.text.trimStart().startsWith('{')) continue;
+      const data = JSON.parse(item.text);
+      if (!/^https:\/\/claude\.ai\/artifact\/[a-zA-Z0-9_-]+$/.test(data.url)) continue;
+      if (call.name.endsWith('__create_from_type')) {
+        if (target || url) throw new Error('Unexpected additional design canvas');
+        url = data.url;
+        continue;
+      }
+      const files = call.input?.files?.map(file => file.as) ?? [];
+      if (url && data.url === url && data.read === 'owner' && data.version &&
+          files.includes('project/canvas.json') && files.some(name => /^project\/[^/]+\.dc\.html$/.test(name))) {
+        status = 'pending_verification';
+      }
+    }
+  }
+  return { url, status };
+}
+
+async function design(request, claude, activity) {
+  if (!request || !['authorization','brief'].every(k => typeof request[k] === 'string' && request[k].trim()) ||
+      Object.keys(request).some(k => !['authorization','brief','resumeRun'].includes(k)) || request.brief.length > 16000)
+    throw new Error('design requires authorization and a brief up to 16000 characters only');
+  const { model } = configuredModel();
+  let target;
+  if (request.resumeRun) {
+    const prior = JSON.parse(readText(path.join(request.resumeRun,'result.json')));
+    if (!/^https:\/\/claude\.ai\/artifact\/[a-zA-Z0-9_-]+$/.test(prior.url)) throw Error('Missing design URL');
+    target = prior.url;
+  }
+  const env = checkedEnvironment();
+  if (process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC === undefined)
+    delete env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC;
+  env.CLAUDE_CODE_ARTIFACT ??= '1';
+  env.CLAUDE_CODE_ARTIFACT_AUTO_OPEN = '0';
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-design-'));
+  const cwd = path.join(directory, 'work');
+  fs.mkdirSync(cwd);
+  const staged = [];
+  if (target) {
+    const work = path.join(request.resumeRun,'work');
+    for (const folder of fs.readdirSync(work,{withFileTypes:true})) {
+      if (!folder.isDirectory() || !/^artboards-[a-zA-Z0-9]+$/.test(folder.name)) continue;
+      const source = path.join(work,folder.name);
+      for (const f of fs.readdirSync(source,{withFileTypes:true})) {
+        if (!f.isFile() || !/^(canvas\.json|[a-zA-Z0-9_-]{1,80}\.dc\.html)$/.test(f.name)) continue;
+        const dest = path.join(cwd,f.name);
+        fs.copyFileSync(path.join(source,f.name),dest,fs.constants.COPYFILE_EXCL);
+        staged.push(dest);
+      }
+    }
+  }
+  const result = { directory, model, status:'running', startedAt:new Date().toISOString() };
+  const file = path.join(directory,'result.json');
+  console.error('Claude design:', model, directory);
+  writeJsonAtomic(file, result);
+  writeJsonAtomic(path.join(directory,'request.json'), request);
+  const task = activity?.task();
+  try {
+    const { executable, afterVersion } = await checkClaude(claude,{cwd,env},path.join(directory,'update.json'));
+    result.claudeVersion = afterVersion;
+    const stage = {command:process.execPath,args:[fileURLToPath(new URL('./design-stage.mjs',import.meta.url)),cwd]};
+    const args = [...executable.prefix,'--mcp-config',JSON.stringify({mcpServers:{stage}}),'-p','--model',model,'--output-format','stream-json','--verbose',
+      '--tools','Artifact,Read,Skill,ToolSearch,WaitForMcpServers','--permission-mode','auto',
+      '--setting-sources','user','--no-chrome','--no-session-persistence',
+      '--settings',JSON.stringify({disableAllHooks:true,claudeMdExcludes:['**/*']}),
+      '--append-system-prompt',(target ? 'Fill ONLY the existing private Design canvas '+target+'. No creation. ' : 'Create exactly one new private editable Claude Design canvas with native artboards. Never modify existing artifacts. ') +
+      'Use ToolSearch to find mcp__stage__stage_design for staging canvas.json and each .dc.html locally. Use native claude-artifacts publish_files to upload these to project/. Use Read only for design files within the current temporary working directory. Only use design, staging, those reads and claude-artifacts tools. Do not share, access unrelated data or use other services. No HTML page substitutes. Return private URL or exact blocker.'];
+    const run = await capture(executable.command,args,{cwd,env},(target ? 'Finish the existing private Design canvas '+target+' using list_files and its type instructions. Do not create a new artifact. ' : '/design ')+request.brief+(staged.length ? ' Already staged in this working directory: '+JSON.stringify(staged)+'. Use these directly with publish_files without redrawing.' : ''),900000,child=>task?.spawned(child,request.brief));
+    fs.writeFileSync(path.join(directory,'events.jsonl'),run.stdout);
+    fs.writeFileSync(path.join(directory,'stderr.txt'),run.stderr);
+    if (run.failure) throw new Error(run.failure);
+    const events = run.stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line));
+    const last = events.findLast(e=>e.type==='result');
+    result.exitCode = run.code;
+    result.actualModel = events.find(e=>e.type==='system' && e.subtype==='init')?.model;
+    result.report = last?.result ?? last?.errors;
+    if (run.code || !last || last.is_error) throw new Error('Claude design failed. Inspect events.jsonl and stderr.txt.');
+    Object.assign(result, designOutcome(events, target));
+  } catch (error) {
+    result.status = 'failed';
+    result.error = error.message;
+  } finally {
+    task?.finish();
+    result.finishedAt = new Date().toISOString();
+    writeJsonAtomic(file,result);
+  }
+  return result;
+}
+
 export async function main(argv) {
   const [command, ...args] = argv;
   if (command === 'status') {
@@ -907,7 +1008,12 @@ export async function main(argv) {
     else { if (!args[i + 1] || args[i + 1].startsWith('--')) throw new Error(`Missing value: ${key}`); options[key] = args[++i]; }
   }
   if (options['--concurrency'] !== undefined && command !== 'delegate-batch') throw new Error('--concurrency requires delegate-batch');
-  if (command === 'verify' && options['--run'] && options['--request']) {
+  if (command === 'design') {
+    if (!options['--request'] || Object.keys(options).some(k=>!['--request','--claude'].includes(k))) throw new Error('design --request <json|-> [--claude absolute-executable]');
+    const result = await withActivity(1, activity=>design(readJsonRequest(options['--request']),options['--claude'],activity));
+    console.log(JSON.stringify(result,null,2));
+    if (result.status !== 'pending_verification') process.exitCode = 1;
+  } else if (command === 'verify' && options['--run'] && options['--request']) {
     if (Object.keys(options).some(key => !['--run', '--request'].includes(key))) throw new Error('verify accepts only --run and --request');
     const verdict = recordVerification(options['--run'], readJsonRequest(options['--request']));
     console.log(JSON.stringify(verdict, null, 2));
@@ -941,7 +1047,7 @@ export async function main(argv) {
     const result = await withActivity(1, activity => run(options['--run'], { escalate: !!options['--escalate'], reason: options['--reason'], claude: options['--claude'], activity }));
     console.log(JSON.stringify(result, null, 2));
     if (['blocked', 'partial'].includes(result.status)) process.exitCode = 1;
-  } else throw new Error('Usage: delegate --request <request.json|-> [--out new-directory] [--claude absolute-executable] | delegate-batch --request <batch.json|-> [--concurrency n] [--out new-directory] [--claude absolute-executable] | status <batch-directory> | verify --run <task-directory> --request <evidence.json|-> | prepare --request request.json --out new-directory | run --run directory [--claude absolute-executable] | usage [--claude absolute-executable]');
+  } else throw new Error('Usage: design --request <json|-> [--claude absolute-executable] | delegate --request <request.json|-> [--out new-directory] [--claude absolute-executable] | delegate-batch --request <batch.json|-> [--concurrency n] [--out new-directory] [--claude absolute-executable] | status <batch-directory> | verify --run <task-directory> --request <evidence.json|-> | prepare --request request.json --out new-directory | run --run directory [--claude absolute-executable] | usage [--claude absolute-executable]');
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
