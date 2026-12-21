@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { prepare, verifyFreshness, selectAttempt, checkedEnvironment, buildArguments, findClaude, capture, run, configuredModel, claudeResetAt } from '../claude-delegate/scripts/claude-review.mjs';
+import { designOutcome, prepare, verifyFreshness, selectAttempt, checkedEnvironment, buildArguments, findClaude, capture, run, configuredModel, claudeResetAt } from '../claude-delegate/scripts/claude-review.mjs';
 import { executeTool, collectChanges } from '../claude-delegate/scripts/implementation-server.mjs';
 import { codexGauge, readCodexUsage } from '../claude-delegate/scripts/codex-usage.mjs';
 import { openActivityRecord } from '../claude-delegate/scripts/activity-monitor.mjs';
@@ -1081,4 +1081,27 @@ test('usage reads the five-hour limit without updating or running a model turn',
     assert(args.includes('--no-session-persistence'));
     assert(!args.includes('--disable-slash-commands'));
   }
+});
+
+test('design requires a private artboard upload to the intended canvas', () => {
+  const url = 'https://claude.ai/artifact/example';
+  const events = [
+    { message: { content: [
+      { type: 'tool_use', id: 'create', name: 'mcp__claude-artifacts__create_from_type' },
+      { type: 'tool_result', tool_use_id: 'create', content: [{ type: 'text', text: JSON.stringify({ url }) }] }
+    ] } }
+  ];
+  assert.deepEqual(designOutcome(events), { url, status: 'blocked' });
+  const input = { files: [{ as: 'project/canvas.json' }, { as: 'project/Home.dc.html' }] };
+  const upload = { message: { content: [
+    { type: 'tool_use', id: 'upload', name: 'mcp__claude-artifacts__publish_files', input },
+    { type: 'tool_result', tool_use_id: 'upload', content: [
+      { type: 'text', text: JSON.stringify({ url, version: 'v2', read: 'owner' }) }
+    ] }
+  ] } };
+  assert.equal(designOutcome([...events, upload]).status, 'pending_verification');
+  assert.equal(designOutcome([upload], url).status, 'pending_verification');
+  assert.equal(designOutcome([upload], url + '-other').status, 'blocked');
+  input.files.pop();
+  assert.equal(designOutcome([...events, upload]).status, 'blocked');
 });
