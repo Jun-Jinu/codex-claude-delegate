@@ -518,7 +518,7 @@ namespace ClaudeDelegate
             if (IsHandleCreated && !nativeCorners) ClipCorners(this, CornerRadius);
         }
 
-        const int MiniWidth = 378, MiniHeight = 28;
+        const int MiniWidth = 394, MiniHeight = 28;
         const int CodexX = 122, MarkSize = 13, GaugeGap = 9;
         int claudeX = 249;
         readonly ToolStripMenuItem miniItem = new ToolStripMenuItem("가로형 미니바");
@@ -676,7 +676,6 @@ namespace ClaudeDelegate
         readonly Bitmap claudeMark = MakeMark(ClaudeMark, Rgb(0xd97757));
         readonly Font miniFont = new Font(Typeface, 11, FontStyle.Regular, GraphicsUnit.Pixel);
 
-        readonly Font compactFont = new Font(Typeface, 10, FontStyle.Regular, GraphicsUnit.Pixel);
 
         static Bitmap MakeMark(string mask, Color color)
         {
@@ -720,16 +719,13 @@ namespace ClaudeDelegate
             var value = gauge.Value;
             string first = MiniLabel(value, gauge, now);
             string second = value != null && value.Weekly != null ? MiniLabel(value.Weekly, gauge, now) : null;
-            if (compact >= 4)
+            if (compact == 2)
             {
                 first = ShortTime(first);
                 if (second != null) second = ShortTime(second);
             }
-            string label = second == null ? first : first + " · " + second;
-            if (compact == 0) return label;
-            label = label.Replace("d ", "d").Replace("h ", "h");
-            if (compact >= 2) label = label.Replace("% ", "%");
-            return compact >= 3 ? label.Replace(" · ", "·") : label;
+            // Preserve the spaces between percentage, days, hours and minutes.
+            return second == null ? first : first + (compact == 1 ? "·" : " · ") + second;
         }
 
         static string ShortTime(string label)
@@ -741,21 +737,20 @@ namespace ClaudeDelegate
         void DrawGauges(Graphics g)
         {
             const int available = MiniWidth - CodexX - 6 - GaugeGap;
-            const int minSpan = MarkSize + 3 + 14 + 3 + 2;
+            const int minSpan = MarkSize + 3 + 9 + 3 + 2;
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            for (int compact = 0; compact <= 4; compact++)
+            for (int compact = 0; compact <= 2; compact++)
             {
                 string left = UsageText(codex, now, compact);
                 string right = UsageText(claude, now, compact);
-                var font = compact < 3 ? miniFont : compactFont;
-                int leftWidth = MiniTextWidth(g, left, font), rightWidth = MiniTextWidth(g, right, font);
+                int leftWidth = MiniTextWidth(g, left, miniFont), rightWidth = MiniTextWidth(g, right, miniFont);
                 int free = available - leftWidth - rightWidth;
-                if (free < 2 * minSpan && compact < 4) continue;
+                if (free < 2 * minSpan && compact < 2) continue;
                 int leftSpan = leftWidth + free / 2;
                 claudeX = CodexX + leftSpan + GaugeGap;
                 DrawMiniUsage(g, codex, CodexX, Background.GetBrightness() < 0.5f ? codexLight : codexDark,
-                    left, leftSpan, leftWidth, font);
-                DrawMiniUsage(g, claude, claudeX, claudeMark, right, available - leftSpan, rightWidth, font);
+                    left, leftSpan, leftWidth, miniFont);
+                DrawMiniUsage(g, claude, claudeX, claudeMark, right, available - leftSpan, rightWidth, miniFont);
                 break;
             }
         }
@@ -1553,7 +1548,6 @@ namespace ClaudeDelegate
                 titleFont.Dispose();
                 caption.Dispose();
                 miniFont.Dispose();
-                compactFont.Dispose();
                 codexLight.Dispose();
                 codexDark.Dispose();
                 claudeMark.Dispose();
