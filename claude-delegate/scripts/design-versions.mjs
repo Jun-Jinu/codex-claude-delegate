@@ -15,7 +15,38 @@ function requireRun(run) {
   return fs.realpathSync(run);
 }
 
-function snapshot(run) {
+// Link immutable board bodies across runs on the same volume. Each run remains
+// readable on its own, even after an older directory has been removed.
+function storeBoards(directory, files, parentRun) {
+  const folder = path.join(directory, 'boards');
+  fs.mkdirSync(folder, { mode: 0o700 });
+  const bodies = {};
+  const written = new Set();
+  for (const [name, source] of Object.entries(files)) {
+    if (name === 'canvas.json') continue;
+    const id = hash(source);
+    bodies[name] = id;
+    if (written.has(id)) continue;
+    written.add(id);
+    const dest = path.join(folder, id);
+    if (parentRun) {
+      const previous = path.join(parentRun, 'boards', id);
+      if (fs.lstatSync(previous, {throwIfNoEntry:false})?.isFile()) {
+        try {
+          fs.linkSync(previous, dest);
+          if (hash(fs.readFileSync(dest)) !== id) throw Error('Linked board changed');
+          continue;
+        } catch (error) {
+          if (!['EXDEV','EPERM','ENOTSUP','EMLINK','EACCES','EINVAL','ENOSYS'].includes(error.code)) throw error;
+        }
+      }
+    }
+    fs.writeFileSync(dest, source, {flag:'wx',mode:0o600});
+  }
+  return { bodies, files: { 'canvas.json': files['canvas.json'] } };
+}
+
+export function snapshot(run, metadataOnly = false) {
   run = requireRun(run);
   const result = json(path.join(run, 'result.json'));
   const content = fs.readFileSync(path.join(run, 'snapshot.json'));
@@ -23,6 +54,13 @@ function snapshot(run) {
   const version = JSON.parse(content);
   if (!canvasUrl.test(version.url) || version.url !== result.url || version.version !== result.version)
     throw Error('Invalid snapshot identity');
+  for (const [name,id] of Object.entries(version.bodies ?? {})) {
+    if (!boardName.test(name) || !/^[a-f0-9]{64}$/.test(id)) throw Error('Invalid board reference');
+    if (metadataOnly) { version.files[name] = null; continue; }
+    const body = fs.readFileSync(path.join(run,'boards',id),'utf8');
+    if (hash(body) !== id) throw Error('Design board changed: '+name);
+    version.files[name] = body;
+  }
   return version;
 }
 
@@ -33,9 +71,9 @@ export function designHistory(run) {
     run = requireRun(run);
     if (seen.has(run)) throw Error('Cycle in design history');
     seen.add(run);
-    const { url, version, parentRun, operation, files, changed } = snapshot(run);
+    const { url, version, parentRun, operation, files, changed, changes } = snapshot(run, true);
     const receipt = path.join(run, 'design-verification.json');
-    list.push({ run, url, version, operation, changed, boards: Object.keys(files).filter(k => boardName.test(k)),
+    list.push({ run, url, version, operation, changed, changes, boards: Object.keys(files).filter(k => boardName.test(k)),
       verification: fs.existsSync(receipt) ? json(receipt).status : 'pending_verification' });
     run = parentRun;
   }
@@ -62,7 +100,8 @@ export function selectedDesign({ run, version, board }) {
 }
 
 export function designPlan(request, cwd) {
-  const { parentRun, board, restoreRun, resumeRun, count, operation = resumeRun ? 'resume' : 'create' } = request;
+  let { count } = request;
+  const { parentRun, board, restoreRun, resumeRun, operation = resumeRun ? 'resume' : 'create' } = request;
   const editing = ['append','revise','restore'].includes(operation);
   if (!['create','sync','resume','append','revise','restore'].includes(operation) ||
       (operation !== 'sync' && Boolean(parentRun) !== editing) || Boolean(resumeRun) !== (operation === 'resume') ||
@@ -76,7 +115,20 @@ export function designPlan(request, cwd) {
   if (editing && (!request.version || parent.version !== request.version)) throw Error('Specify the exact parent version');
   if (board && !Object.hasOwn(parent.files, board)) throw Error('Unknown artboard');
   const resume = resumeRun && json(path.join(requireRun(resumeRun), 'result.json'));
-  if (resume && (!['blocked','failed'].includes(resume.status) || resume.snapshotHash)) throw Error('Resume only an unfinished canvas');
+  if (resume) {
+    if (!['blocked','failed','running'].includes(resume.status) || resume.snapshotHash ||
+        (resume.operation && !['create','resume'].includes(resume.operation)))
+      throw Error('Resume only an unfinished creation');
+    if (resume.status === 'running') {
+      if (!resume.runnerPid) throw Error('Check the running design before resuming');
+      try { process.kill(resume.runnerPid, 0); throw Error('Design is still running'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
+    }
+    const original = resume.count ?? json(path.join(resumeRun,'request.json')).count;
+    if (original !== undefined && (!Number.isSafeInteger(original) || original < 1 || (count !== undefined && original !== count)))
+      throw Error('Resume must preserve the original board count');
+    count ??= original;
+  }
   const target = parent?.url ?? resume?.url ?? request.url;
   if (operation !== 'create' && !canvasUrl.test(target)) throw Error('Missing design URL');
   let instruction = 'Create a single private native Design canvas. Stage canvas.json and each board. Publish them all together.';
@@ -87,11 +139,18 @@ export function designPlan(request, cwd) {
     if (resume) {
       instruction += 'Only fill a blank canvas. If any user files already exist stop and ask for sync. Reuse staged files in the current directory where available. ';
       const work = path.join(resumeRun, 'work');
+      const staged = new Map();
       for (const dir of [work, ...fs.readdirSync(work,{withFileTypes:true}).filter(d=>d.isDirectory() && /^artboards-[\w-]+$/.test(d.name)).map(d=>path.join(work,d.name))]) {
         for (const f of fs.readdirSync(dir,{withFileTypes:true})) {
-          if (f.isFile() && (boardName.test(f.name) || f.name === 'canvas.json')) stage(f.name,fs.readFileSync(path.join(dir,f.name)));
+          if (!f.isFile() || !(boardName.test(f.name) || f.name === 'canvas.json')) continue;
+          const content = fs.readFileSync(path.join(dir,f.name));
+          const previous = staged.get(f.name);
+          if (previous?.generated && !previous.content.equals(content))
+            throw Error('Multiple conflicting staged copies of '+f.name+'; inspect before resuming');
+          staged.set(f.name,{ content, generated:dir !== work });
         }
       }
+      for (const [name,entry] of staged) stage(name,entry.content);
       instruction += JSON.stringify(fs.readdirSync(cwd));
     }
   }
@@ -235,8 +294,18 @@ export function finishDesign(events, plan, directory, result) {
     files = { ...previous, ...uploaded };
   }
   const boards = checkBoards(files,plan);
-  const changed = boards.filter(k=>plan.parent?.files[k]!==files[k]);
+  const previous = plan.parent?.files ?? {};
+  const old = previous['canvas.json'] ? JSON.parse(previous['canvas.json']) : { boards:{} };
+  const current = JSON.parse(files['canvas.json']);
+  const changes = {
+    added: boards.filter(k=>!Object.hasOwn(previous,k)),
+    removed: Object.keys(old.boards).filter(k=>!Object.hasOwn(current.boards,k)),
+    modified: boards.filter(k=>Object.hasOwn(previous,k) && previous[k]!==files[k]),
+    layout: boards.filter(k=>Object.hasOwn(old.boards,k) && (!equal(old.boards[k],current.boards[k]) ||
+      old.order?.indexOf(k)!==current.order?.indexOf(k)))
+  };
+  const changed = [...new Set(Object.values(changes).flat())];
   const file = path.join(directory,'snapshot.json');
-  save(file,{ url:identity.url, version, operation:plan.operation, parentRun:plan.parentRun, changed, files });
-  Object.assign(result,{ status:'pending_verification', version, boards, changed, snapshotHash:hash(fs.readFileSync(file)) });
+  save(file,{ url:identity.url, version, operation:plan.operation, parentRun:plan.parentRun, changed, changes, ...storeBoards(directory,files,plan.parentRun) });
+  Object.assign(result,{ status:'pending_verification', version, boards, changed, changes, snapshotHash:hash(fs.readFileSync(file)) });
 }
