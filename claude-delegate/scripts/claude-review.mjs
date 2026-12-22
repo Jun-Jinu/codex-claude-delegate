@@ -394,7 +394,7 @@ export function usageDecision(response, stderr = '', now = new Date().toISOStrin
   return { kind, summary, resetLabel, resetAt: resetAt * 1000 > Date.parse(now) ? resetAt : null, question, requiresUserDecision: true };
 }
 
-export function claudeResetAt(label, checkedAt) {
+export function claudeResetAt(label, checkedAt, windowHours = 5) {
   const match = /^(?:([a-z]{3})\s+(\d{1,2}),?\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^()]+)\))?$/i.exec(label ?? '');
   if (!match) return null;
   const [, monthName, day, hour, minute = '00', period, timeZone] = match;
@@ -428,7 +428,7 @@ export function claudeResetAt(label, checkedAt) {
   }
   // A five-hour reset is closest to the query date, including across New Year.
   candidates.sort((a, b) => Math.abs(a - now) - Math.abs(b - now));
-  const upcoming = candidates.find(ms => ms >= now && ms - now <= 5 * 3600000);
+  const upcoming = candidates.find(ms => ms >= now && ms - now <= windowHours * 3600000);
   return candidates.length ? (upcoming ?? candidates[0]) / 1000 : null;
 }
 
@@ -458,10 +458,14 @@ async function readSubscriptionUsage(claude) {
     if (!Number.isFinite(usedPercentage) || usedPercentage > 100) {
       return { status: 'unavailable', checkedAt, error: 'Claude /usage did not report a valid five-hour usage percentage' };
     }
+    const week = response.result.match(/^Current week \(all models\):[ \t]*(\d+(?:\.\d+)?)%[ \t]+used(?:[ \t]*[·•][ \t]*resets[ \t]+([^\r\n]+))?[ \t]*\r?$/im);
     const resetLabel = session[2]?.trim() ?? null;
     return {
       status: 'success', checkedAt, usedPercentage, remainingPercentage: Number((100 - usedPercentage).toFixed(2)),
       resetLabel, resetAt: claudeResetAt(resetLabel, checkedAt),
+      ...(week && Number(week[1]) <= 100 ? {
+        weekly: { usedPercentage: Number(week[1]), resetAt: claudeResetAt(week[2]?.trim(), checkedAt, 168) },
+      } : {}),
       stale: /showing last[ -]known usage/i.test(response.result),
     };
   } finally {

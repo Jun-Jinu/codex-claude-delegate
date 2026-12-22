@@ -51,7 +51,8 @@ test('Codex gauge uses the Codex five-hour bucket and distinguishes zero from un
   const short = { usedPercent: 0, windowDurationMins: 300, resetsAt: 1800000000 };
   const other = { usedPercent: 90, windowDurationMins: 10080 };
   assert.deepEqual(codexGauge({ rateLimitsByLimitId: { codex: { primary: other, secondary: short } } }),
-    { usedPercentage: 0, windowMinutes: 300, resetAt: 1800000000 });
+    { usedPercentage: 0, windowMinutes: 300, resetAt: 1800000000,
+      weekly: { usedPercentage: 90, windowMinutes: 10080, resetAt: null } });
   assert.deepEqual(codexGauge({ rateLimits: { primary: other } }),
     { usedPercentage: 90, windowMinutes: 10080, resetAt: null });
   assert.throws(() => codexGauge({ rateLimits: { limitId: 'another', primary: short } }));
@@ -1059,6 +1060,7 @@ test('usage reads the five-hour limit without updating or running a model turn',
   assert.equal(available.code, 0, available.stderr);
   const result = JSON.parse(available.stdout);
   assert.deepEqual({ ...result, checkedAt: null }, {
+    weekly: { usedPercentage: 80, resetAt: null },
     status: 'success', checkedAt: null, usedPercentage: 23.5, remainingPercentage: 76.5,
     resetLabel: 'Dec 3, 3:59pm (Asia/Seoul)', resetAt: claudeResetAt('Dec 3, 3:59pm (Asia/Seoul)', result.checkedAt), stale: true,
   });
@@ -1161,6 +1163,7 @@ test('versioned design keeps edits, checks counts and hands only the approved bo
       tool('list_files',{},{...identity,files:listed});
       for (const {as, path:file} of entries) {
         tool('read_file',{slug:'slug',path:as},{content:fs.readFileSync(file,'utf8')});
+        if (as.endsWith('.html')) parts.at(-1).content[0].text = '<untrusted-document-abc123>'+fs.readFileSync(file,'utf8')+'</untrusted-document-abc123>';
         parts.at(-2).id = parts.at(-1).tool_use_id = as;
       }
     } else {

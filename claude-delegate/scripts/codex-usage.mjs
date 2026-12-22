@@ -24,16 +24,19 @@ function findCodex() {
 export function codexGauge(result) {
   const bucket = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
   if (bucket?.limitId && bucket.limitId !== 'codex') throw new Error('Codex 한도 정보가 없습니다.');
-  const window = [bucket?.primary, bucket?.secondary].find(item => item?.windowDurationMins === 300)
-    ?? bucket?.primary ?? bucket?.secondary;
-  const used = window?.usedPercent;
-  if (!Number.isFinite(used) || used < 0 || used > 100) throw new Error('Codex 사용률을 조회할 수 없습니다.');
-  return {
-    usedPercentage: used,
-    windowMinutes: window.windowDurationMins ?? null,
-    resetAt: Number.isSafeInteger(window.resetsAt) && window.resetsAt > 0 && window.resetsAt <= 253402300799
-      ? window.resetsAt : null,
-  };
+  const windows = [bucket?.primary, bucket?.secondary].filter(item =>
+    Number.isFinite(item?.usedPercent) && item.usedPercent >= 0 && item.usedPercent <= 100);
+  const session = windows.find(item => item.windowDurationMins === 300);
+  const weekly = windows.find(item => item.windowDurationMins === 10080);
+  const first = session ?? weekly ?? windows[0];
+  if (!first) throw new Error('Codex 사용률을 조회할 수 없습니다.');
+  const gauge = item => ({
+    usedPercentage: item.usedPercent,
+    windowMinutes: item.windowDurationMins ?? null,
+    resetAt: Number.isSafeInteger(item.resetsAt) && item.resetsAt > 0 && item.resetsAt <= 253402300799
+      ? item.resetsAt : null,
+  });
+  return session && weekly ? { ...gauge(session), weekly: gauge(weekly) } : gauge(first);
 }
 
 export function readCodexUsage(command = findCodex(), prefix = []) {

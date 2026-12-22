@@ -146,6 +146,11 @@ function readRemoteFiles(calls, list) {
     if (name !== 'canvas.json' && !boardName.test(name)) continue;
     const read = calls.find(c=>c.name==='read_file' && c.input.slug===list.slug && c.input.path===entry.path);
     const candidates = read ? [...read.texts, ...read.objects.flatMap(o=>[o?.text,o?.content,o?.body])] : [];
+    // Native read_file wraps untrusted text. Keep the exact bytes, including trailing newlines.
+    for (const text of read?.texts ?? []) {
+      const match = /^<(untrusted-document-[a-f0-9]+)>([\s\S]*)<\/\1>$/.exec(text);
+      if (match) candidates.push(match[2]);
+    }
     const source = candidates.find(s=>typeof s==='string' && hash(s)===entry.sha256);
     if (!source) throw Error('Could not verify remote file '+name+' against the listed SHA-256. No changes made by sync.');
     files[name] = source;
