@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 
+import { checkAppend } from './design-versions.mjs';
+
+const [work,operation,board] = process.argv.slice(2);
+const existing = operation === 'append' ? JSON.parse(fs.readFileSync(path.join(work,'canvas.json'),'utf8')) : null;
 const root = fs.mkdtempSync(path.join(process.argv[2], 'artboards-'));
 const tool = {
   name: 'stage_design',
@@ -20,7 +24,12 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if (method === 'tools/call' && params.name === tool.name) {
       const {name,content} = params.arguments;
       if (typeof name !== 'string' || !/^(canvas\.json|[a-zA-Z0-9_-]{1,80}\.dc\.html)$/.test(name) || typeof content !== 'string') throw Error('Invalid design file');
-      if (name === 'canvas.json') JSON.parse(content);
+      if (operation === 'restore' || (operation === 'revise' && name !== board)) throw Error('Outside the requested board');
+      if (existing && Object.hasOwn(existing.boards,name)) throw Error('Use a new filename for variants');
+      if (name === 'canvas.json') {
+        const canvas = JSON.parse(content);
+        if (existing) checkAppend(existing,canvas);
+      }
       total += Buffer.byteLength(content);
       if (total > 2*1024*1024) throw Error('Design size limit exceeded');
       const target = path.join(root,name);
