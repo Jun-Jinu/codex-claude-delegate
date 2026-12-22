@@ -1,29 +1,33 @@
 ---
 name: claude-delegate
-description: Create editable private Claude Design artifact canvases for UI mockups. Delegate scoped implementation or code review to the user's Claude Code subscription, including parallel sessions and follow-ups. Check the subscription's remaining five-hour usage on request.
+description: Analyze existing UI, create and version private Claude Design mockups, and implement a selected board. Ask how to proceed on usage limits. Delegate scoped implementation or code review to the user's Claude Code subscription, including parallel sessions and follow-ups. Check the subscription's remaining five-hour usage on request.
 ---
 
 # Claude에게 구현, 검토, 디자인 위임
 
 “Claude에게 이 버그 수정을 맡겨줘”, “클로드로 이 변경을 리뷰해줘” 또는 `$claude-delegate`와 함께 지정된 작업을 받으면 Codex가 작업 준비부터 결과 검증·통합까지 맡는다. 위임 요청은 해당 작업에 필요한 파일·적용 지침을 사용자의 Anthropic Claude Code 구독 세션으로 보내는 권한을 포함한다. 같은 작업에서 이미 허용한 범위를 다시 묻지 않는다. 스킬 설치·수정이나 일반 개발 요청만으로 외부 전송을 시작하지 않는다.
 
+## 사용량 제한과 사용자 선택
+
+모든 명령에서 종료 코드와 JSON을 함께 확인한다. `decision.requiresUserDecision`이 참이면 완료된 결과와 진행 중이던 작업을 보존하고 추가 Claude 호출을 멈춘다. `decision.summary`, 확인된 초기화 시각, 완료 및 미완료 작업을 먼저 알려 준다. 429만으로 사용량 소진이나 초기화 시간을 단정하지 않는다.
+
+반드시 사용자에게 **어떻게 이어갈까요?** 라고 묻고 다음 선택지를 한 번에 제공한다. 자동 재호출, 결제, API 키 전환, 재예약을 하지 않는다.
+
+1. 제한이 풀린 뒤 미완료 작업만 Claude로 재개
+2. 지금 Codex로 처리 가능한 작업만 계속
+3. 현재 결과를 보관하고 중단
+
+답변이 올 때까지 해당 작업을 진행하지 않는다. 시간과 재개 승인이 확인되면 원래 범위와 최신 파일을 대조한다. 배치는 미완료 항목만 새 요청으로 만들고 이미 검증 대기 중인 결과는 재호출하지 않는다. 디자인은 기존 캔버스와 업로드 여부부터 확인한다. Codex로 전환할 때도 Claude 전용 캔버스에 쓸 수 없는 경우 이를 알려 주고 별도 외부 서비스로 전송하지 않는다.
+
 ## 디자인 모드
 
-Claude Artifacts 캔버스에 UI 시안을 만들어 달라는 요청에 사용한다. 검토만 요청한 경우 생성하지 않는다. 사용자에게 허용된 시안 설명만 보내고 프로젝트 파일, 비밀값과 고객 정보는 제외한다. 이 명령은 구현 및 검토 패킷과 별개로 동작한다.
+새 시안, 기존 프로젝트 기반 시안, 파생안, 수정, 버전 비교와 복구, 선택안 구현에는 [디자인 작업 절차](references/design.md)를 읽는다. 검토만 요청했으면 시안을 생성하지 않는다. 기존 앱의 경우 `design-analyze`로 필요한 UI 영역만 분석하고 `project`에 같은 범위를 지정한다. 사용자 요청 수량은 `count`에 넣는다.
 
 ```text
-node <skill>/scripts/claude-review.mjs design --request <design.json>
+node <skill>/scripts/claude-review.mjs design --request <design.json> [--out <new-directory>]
 ```
 
-UTF-8 JSON을 표준 입력으로 보낼 때는 `--request -`를 쓴다. authorization에는 실제 요청을, brief에는 화면과 문구, 서로 다른 시안 수와 제약을 넣는다.
-
-```json
-{"authorization":"클로드 디자인 캔버스에 독서 앱 시안 두 개를 만들어줘","brief":"한 비공개 캔버스에 한국어 독서 앱 홈 화면 두 안을 서로 다른 아트보드로 작성한다."}
-```
-
-디자인 전용 자식 프로세스에서 Claude Code의 아티팩트를 사용한다. 기본은 새 비공개 캔버스 하나다. 외부 공유 금지. 임시 MCP stage_design은 canvas.json 및 .dc.html 파일만 준비한다. 디자인 생성에는 Claude 구독과 아티팩트 사용 권한이 필요하다. 사용자의 비활성화 설정은 변경하지 않는다.
-
-실행 폴더의 result.json과 events.jsonl에서 실제 publish_files 결과를 대조한다. pending_verification이면 사용자 지정 브라우저에서 url을 열어 편집 가능한 아트보드와 요청한 화면이 표시되는지 확인한다. 빈 캔버스나 링크만으로 성공 처리하지 않는다. blocked 또는 failed이면 원인을 확인한다. 같은 시안의 미완료 작업을 이어갈 때만 resumeRun에 이전 실행 폴더 절대 경로를 넣고 brief에 남은 작업을 명시한다. 기존 아트보드의 덮어쓰기는 명시적 요청이 있어야 한다. 인증, 할당량, 업데이트, 시간 초과 오류는 자동 재시도하지 않는다.
+비공개 캔버스를 사용하고 외부 공유는 하지 않는다. 직접 편집한 내용은 `sync`로 확인한다. 시안 추가는 `append`, 명시적 수정은 `revise`, 선택한 과거 보드 복구는 `restore`다. 브라우저에서 실제 화면을 확인하고 `design-verify`로 검증한 뒤, 사용자가 구현을 요청한 경우에만 선택한 보드를 `design` 필드로 구현 요청에 연결한다. 실행 기록을 공개 저장소에 커밋하지 않는다.
 
 ## 작업 준비
 
@@ -83,7 +87,7 @@ node <skill>/scripts/claude-review.mjs status <batch-directory>
 
 배치 디렉터리의 `result.json`은 첫 모델 호출 전에 작업 ID와 디렉터리를 기록하고 진행에 따라 갱신된다. 실행 중이나 실행기가 종료된 뒤 `status`로 상태를 조회하고 각 `resultFile`에서 결과를 회수한다. 실행기가 중간에 종료되면 최종 기록이 있는 작업은 복구하고, 결과가 끊긴 작업은 `interrupted`, 시작하지 않은 작업은 `queued`로 표시한다. `status`는 조회만 수행한다. Codex가 회수한 기록을 검토한 뒤 필요한 작업만 새로 위임한다.
 
-공통 CLI 확인이 실패하면 대기 작업을 `blocked`로 기록한다. 실행 중에 CLI가 인증 오류 `401`을 반환하면 대기 작업의 배정을 멈추고 진행 중인 세션의 결과를 기다린다. 개별 테스트 실패나 작업의 `blocked`는 다른 작업과 독립적으로 처리한다. 배치 종료 코드 `0`은 모든 리뷰가 완료됐고 구현은 Codex 검증을 기다리는 상태임을 뜻한다. 종료 코드 `1`에서는 `partial` 또는 `failed` 요약과 각 작업의 사유를 확인한다. 이후 `status` 조회에는 구현 작업의 최신 `verified` 또는 `rejected` 판정이 반영된다. 공통 업데이트 기록은 `update.json`에서 확인한다.
+공통 CLI 확인이 실패하면 대기 작업을 `blocked`로 기록한다. 실행 중에 CLI가 인증 오류 `401` 또는 요청 제한 `429`를 반환하면 대기 작업의 배정을 멈추고 진행 중인 세션의 결과를 기다린다. 개별 테스트 실패나 작업의 `blocked`는 다른 작업과 독립적으로 처리한다. 배치 종료 코드 `0`은 모든 리뷰가 완료됐고 구현은 Codex 검증을 기다리는 상태임을 뜻한다. 종료 코드 `1`에서는 `partial` 또는 `failed` 요약과 각 작업의 사유를 확인한다. 이후 `status` 조회에는 구현 작업의 최신 `verified` 또는 `rejected` 판정이 반영된다. 공통 업데이트 기록은 `update.json`에서 확인한다.
 
 ## 후속 위임
 
@@ -99,9 +103,11 @@ node <skill>/scripts/claude-review.mjs status <batch-directory>
 
 Codex 채팅에서 위임하면 Windows 시스템 트레이의 **Claude 작업 현황** 아이콘이 자동으로 시작된다. 아이콘을 클릭하면 채팅별 실행 수와 대기 수가 표시된다. CLI 준비가 진행 중인 작업은 대기로, 실제 Claude 세션은 실행 중으로 표시한다. 작업이 끝나도 트레이 아이콘이 남으며, 클릭하면 패널에 **휴식 중**이 표시된다. 아이콘이 알림 영역에 바로 보이지 않으면 숨겨진 아이콘 목록에서 찾을 수 있다. 패널은 바깥을 클릭하거나 Esc로 닫는다. 트레이 메뉴에서 모니터를 종료해도 위임 작업은 계속된다. 채팅 제목을 읽을 수 없으면 채팅 ID로 표시한다.
 
+트레이 아이콘이나 패널을 우클릭하면 테마(시스템 설정, Claude 밝게, Claude 어둡게, T1, Minty)와 **가로형 미니바**를 선택할 수 있다. 트레이, 미니바와 상세 패널에 Claude의 기존 픽셀 캐릭터, T1의 빨간 날개 캐릭터 또는 Minty의 민트 슬라임이 표시된다. 시스템 설정은 Windows의 밝기 모드에 맞춰 Claude 테마를 적용한다. 미니바는 실행 수와 대기 수, Codex와 Claude의 잔여율과 초기화까지 남은 시간을 표시한다. 두 한도가 있으면 서비스별로 5시간, 주간 순서로 나란히 표시한다. 막대는 첫 번째 한도의 잔여율이며 마우스를 올리면 기간별 수치를 확인할 수 있다. 미니바를 켜면 다른 창 위에 표시된다. 드래그로 이동하고 Shift를 누른 채 클릭하면 이번에 켜 둔 동안만 고정 상태를 전환한다. 클릭하면 상세 패널이 열리고 바깥을 클릭하거나 Esc를 누르면 미니바로 돌아간다. 미니바에서 Esc를 누르거나 메뉴의 체크를 해제하면 트레이로 숨긴다. 모니터를 다시 시작하면 미니바 사용 여부와 위치를 기억하고 다시 맨 위에 표시한다.
+
 ## Claude 5시간 사용량 확인
 
-Windows 트레이 패널을 열면 Codex와 Claude의 사용률과 초기화 시각을 각각 조회한다. 패널이 보이는 동안 분당 한 번 갱신한다. Codex는 로그인된 CLI의 `account/rateLimits/read`를 사용하며, 단독 조회는 `node <skill>/scripts/codex-usage.mjs`로 실행한다.
+Windows 트레이 패널이나 미니바를 열면 Codex와 Claude의 사용률과 초기화 시각을 각각 조회한다. 패널이 보이는 동안 분당 한 번 갱신한다. Codex는 로그인된 CLI의 `account/rateLimits/read`를 사용하며, 단독 조회는 `node <skill>/scripts/codex-usage.mjs`로 실행한다.
 
 “클로드 5h 얼마나 남았어?”처럼 요청받으면 `node <skill>/scripts/claude-review.mjs usage`를 실행한다. 이 명령은 기존 구독 로그인을 확인한 뒤 Claude Code의 비대화형 `/usage`를 호출해 `Current session`의 사용률, 잔여율, 리셋 시각을 JSON으로 반환한다. 조회는 모델 호출이나 CLI 업데이트 없이 실행하며, 위임 전후에도 사용자가 조회를 요청한 시점에만 실행한다.
 

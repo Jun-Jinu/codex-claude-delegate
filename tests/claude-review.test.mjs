@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,7 +8,9 @@ import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { designOutcome, prepare, verifyFreshness, selectAttempt, checkedEnvironment, buildArguments, findClaude, capture, run, configuredModel, claudeResetAt } from '../claude-delegate/scripts/claude-review.mjs';
+import { designPlan, finishDesign, designHistory, verifyDesign } from '../claude-delegate/scripts/design-versions.mjs';
+import { analyzeProject } from '../claude-delegate/scripts/design-analysis.mjs';
+import { usageDecision, designOutcome, prepare, verifyFreshness, selectAttempt, checkedEnvironment, buildArguments, findClaude, capture, run, configuredModel, claudeResetAt } from '../claude-delegate/scripts/claude-review.mjs';
 import { executeTool, collectChanges } from '../claude-delegate/scripts/implementation-server.mjs';
 import { codexGauge, readCodexUsage } from '../claude-delegate/scripts/codex-usage.mjs';
 import { openActivityRecord } from '../claude-delegate/scripts/activity-monitor.mjs';
@@ -48,7 +51,8 @@ test('Codex gauge uses the Codex five-hour bucket and distinguishes zero from un
   const short = { usedPercent: 0, windowDurationMins: 300, resetsAt: 1800000000 };
   const other = { usedPercent: 90, windowDurationMins: 10080 };
   assert.deepEqual(codexGauge({ rateLimitsByLimitId: { codex: { primary: other, secondary: short } } }),
-    { usedPercentage: 0, windowMinutes: 300, resetAt: 1800000000 });
+    { usedPercentage: 0, windowMinutes: 300, resetAt: 1800000000,
+      weekly: { usedPercentage: 90, windowMinutes: 10080, resetAt: null } });
   assert.deepEqual(codexGauge({ rateLimits: { primary: other } }),
     { usedPercentage: 90, windowMinutes: 10080, resetAt: null });
   assert.throws(() => codexGauge({ rateLimits: { limitId: 'another', primary: short } }));
@@ -1056,6 +1060,7 @@ test('usage reads the five-hour limit without updating or running a model turn',
   assert.equal(available.code, 0, available.stderr);
   const result = JSON.parse(available.stdout);
   assert.deepEqual({ ...result, checkedAt: null }, {
+    weekly: { usedPercentage: 80, resetAt: null },
     status: 'success', checkedAt: null, usedPercentage: 23.5, remainingPercentage: 76.5,
     resetLabel: 'Dec 3, 3:59pm (Asia/Seoul)', resetAt: claudeResetAt('Dec 3, 3:59pm (Asia/Seoul)', result.checkedAt), stale: true,
   });
@@ -1104,4 +1109,93 @@ test('design requires a private artboard upload to the intended canvas', () => {
   assert.equal(designOutcome([upload], url + '-other').status, 'blocked');
   input.files.pop();
   assert.equal(designOutcome([...events, upload]).status, 'blocked');
+});
+
+test('quota pauses queued work and asks for a decision without treating every 429 as exhaustion', async t => {
+  const f = orchestrationFixture(t, "finish({is_error:true,api_error_status:429,result:\"You've hit your 5-hour limit · resets 6pm (Asia/Seoul)\"});");
+  const requests = ['first','pending'].map(id=>({ id, request:{...f.request, task:id} }));
+  const output = await f.invoke([...f.batchArgs,'--concurrency','1','--out',f.out], {requests});
+  const state = JSON.parse(output.stdout);
+  assert.equal(output.code,1);
+  assert.equal(state.decision.requiresUserDecision,true);
+  assert.equal(state.decision.kind,'quota');
+  assert.equal(state.decision.resetLabel,'6pm (Asia/Seoul)');
+  assert.deepEqual(state.decision.unfinished,['first','pending']);
+  assert.equal(state.results[1].resultFile,null);
+  assert(!fs.readFileSync(f.log,'utf8').includes('task:pending'));
+  assert.equal(usageDecision({api_error_status:429}).kind,'rate_limit');
+});
+
+test('design analysis does not pass project text or read outside the selected root', t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.root,'theme.css'),'.card {color:#abc123; gap:12px} /* private notes */');
+  const {summary} = analyzeProject({root:f.root});
+  assert.deepEqual(summary.colors,['#ABC123']);
+  assert(!JSON.stringify(summary).includes('private'));
+  assert.throws(()=>analyzeProject({root:f.root,files:['../theme.css']}));
+});
+
+test('versioned design keeps edits, checks counts and hands only the approved board to implementation', t => {
+  const f = fixture(t);
+  const url = 'https://claude.ai/artifact/example';
+  const board = 'Home.dc.html';
+  const canvas = { boards:{ [board]:{w:390,h:844} }, order:[board] };
+  function publish(version, request, files, remote = request.version ?? 'blank') {
+    const dir = path.join(f.base,version);
+    const cwd = path.join(dir,'work');
+    fs.mkdirSync(cwd,{recursive:true});
+    const plan = designPlan(request,cwd);
+    const entries = Object.entries(files).map(([name,content])=>{
+      const local = path.join(cwd,name);
+      if (plan.restore) assert.equal(fs.readFileSync(local,'utf8'),content);
+      else fs.writeFileSync(local,content);
+      return {path:local,as:'project/'+name};
+    });
+    const parts = [];
+    function tool(name,input,value) {
+      parts.push({type:'tool_use',id:name,name:'mcp__claude-artifacts__'+name,input},
+        {type:'tool_result',tool_use_id:name,content:[{type:'text',text:JSON.stringify(value)}]});
+    }
+    const identity = {url,slug:'slug',version:remote,read:'owner'};
+    tool(plan.target ? 'get_artifact':'create_from_type',{},identity);
+    if (plan.operation === 'sync') {
+      const listed = entries.map(({as, path:file})=>({path:as,sha256:createHash('sha256').update(fs.readFileSync(file)).digest('hex')}));
+      tool('list_files',{},{...identity,files:listed});
+      for (const {as, path:file} of entries) {
+        tool('read_file',{slug:'slug',path:as},{content:fs.readFileSync(file,'utf8')});
+        if (as.endsWith('.html')) parts.at(-1).content[0].text = '<untrusted-document-abc123>'+fs.readFileSync(file,'utf8')+'</untrusted-document-abc123>';
+        parts.at(-2).id = parts.at(-1).tool_use_id = as;
+      }
+    } else {
+      tool('list_files',{},identity);
+      tool('publish_files',{files:entries,mode:'patch',base_version:remote,slug:'slug'},{...identity,appliedOver:remote,version});
+    }
+    const result = {};
+    finishDesign([{message:{content:parts}}],plan,dir,result);
+    fs.writeFileSync(path.join(dir,'result.json'),JSON.stringify(result));
+    return dir;
+  }
+  const first = {'canvas.json':JSON.stringify(canvas),[board]:'original'};
+  assert.throws(()=>publish('incomplete',{count:3},first),/Expected 3/);
+  const parentRun = publish('v1',{count:1},first);
+  const base = {parentRun,version:'v1',board};
+  assert.throws(()=>publish('stale',{...base,operation:'revise'},{[board]:'overwrite'},'manual'),/changed/);
+  const revised = publish('v2',{...base,operation:'revise'},{[board]:'approved'});
+  const expanded = structuredClone(canvas);
+  expanded.boards['B.dc.html'] = {w:390,h:844,x:450};
+  expanded.order.push('B.dc.html');
+  const variant = publish('v3',{parentRun:revised,version:'v2',operation:'append',board,count:1},
+    {'canvas.json':JSON.stringify(expanded),'B.dc.html':'variation'});
+  const synced = publish('manual',{operation:'sync',url,parentRun:variant},
+    {'canvas.json':JSON.stringify(expanded),[board]:'user edit','B.dc.html':'variation'},'manual');
+  const design = {run:synced,version:'manual',board};
+  const request = {...f.request,mode:'implement',allowedFiles:['src/a.js'],tests:[],architecture:'Keep API',acceptanceCriteria:'Match selected design',design};
+  assert.throws(()=>prepare(request,f.out,f.env));
+  verifyDesign(synced,{version:'manual',status:'verified',evidence:'Browser review completed'});
+  prepare(request,f.out,f.env);
+  const {packetText} = verifyFreshness(f.out);
+  assert.equal(JSON.parse(packetText).designReference.source,'user edit');
+  assert(!packetText.includes('variation'));
+  const restored = publish('v4',{parentRun:variant,version:'v3',board,operation:'restore',restoreRun:parentRun},{[board]:'original'});
+  assert.deepEqual(designHistory(restored).map(item=>item.version),['v4','v3','v2','v1']);
 });
