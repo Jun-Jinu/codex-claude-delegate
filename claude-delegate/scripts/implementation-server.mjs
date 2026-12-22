@@ -56,7 +56,17 @@ async function runTest(config, spec, signal) {
 
 export async function executeTool(config, name, args, signal) {
   let result;
-  if (name === 'read_file') {
+  if (name === 'read_design' && config.designHash) {
+    const bytes = readTextBytes(path.resolve(config.auditPath,'..','..','design-source.html'));
+    if (digest(bytes) !== config.designHash) throw Error('Selected design has changed');
+    const source = bytes.toString('utf8');
+    const offset = args.offset ?? 0;
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= source.length || /[\uDC00-\uDFFF]/.test(source[offset]))
+      throw Error('Invalid design offset');
+    let end = Math.min(offset + 8192,source.length);
+    if (/[\uD800-\uDBFF]/.test(source[end-1])) end--;
+    result = { content:source.slice(offset,end), nextOffset:end < source.length ? end : null };
+  } else if (name === 'read_file') {
     const file = resolveFile(config, args.path);
     result = { path: args.path, content: fs.existsSync(file) ? readText(file) : null };
   } else if (name === 'write_file') {
@@ -118,6 +128,11 @@ const tools = [
   { name: 'run_test', description: 'Run a predefined test by ID. No arbitrary commands or arguments.', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } },
 ];
 
+const readDesign = {
+  name:'read_design', description:'Read the selected design as inert text. Start at zero and use nextOffset until null.',
+  inputSchema:{type:'object',properties:{offset:{type:'integer',minimum:0}},additionalProperties:false}
+};
+
 export async function serve(config) {
   const shutdown = new AbortController();
   process.stdin.on('end', () => shutdown.abort());
@@ -129,7 +144,7 @@ export async function serve(config) {
     let result, error;
     if (message.method === 'initialize') result = { protocolVersion: message.params?.protocolVersion || '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'codex-implementation', version: '1.0.0' } };
     else if (message.method === 'ping') result = {};
-    else if (message.method === 'tools/list') result = { tools };
+    else if (message.method === 'tools/list') result = { tools:config.designHash ? [...tools,readDesign] : tools };
     else if (message.method === 'tools/call') {
       try { result = { content: [{ type: 'text', text: JSON.stringify(await executeTool(config, message.params.name, message.params.arguments || {}, shutdown.signal)) }] }; }
       catch (e) { result = { isError: true, content: [{ type: 'text', text: e.message }] }; }

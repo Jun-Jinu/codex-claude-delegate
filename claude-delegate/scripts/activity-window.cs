@@ -59,6 +59,12 @@ namespace ClaudeDelegate
 
         readonly string directory;
         readonly Timer refresh = new Timer { Interval = 500 };
+        readonly Timer taskbarWatch = new Timer { Interval = 250 };
+        FileSystemWatcher activityWatcher;
+        int activityDirty = 1;
+        DateTime nextScan;
+        long countdownKey = -1;
+        readonly Dictionary<string, int> miniWidths = new Dictionary<string, int>();
         readonly Timer animate = new Timer { Interval = 115 };
         readonly NotifyIcon tray = new NotifyIcon();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
@@ -110,7 +116,8 @@ namespace ClaudeDelegate
             public Usage Value;
             public DateTime LastAttempt;
             public bool Loading;
-            public bool Failed;
+            public int Failures;
+            public bool Failed { get { return Failures > 0; } }
             public UsageGauge(string name) { Name = name; }
         }
 
@@ -220,6 +227,7 @@ namespace ClaudeDelegate
             LoadMini();
             Deactivate += (sender, args) => { if (!menu.Visible) CollapsePopup(); };
             VisibleChanged += (sender, args) => UpdateAnimation();
+            taskbarWatch.Tick += (sender, args) => KeepAboveTaskbar();
             FormClosed += (sender, args) => Application.ExitThread();
             refresh.Tick += (sender, args) => RefreshActivity();
             animate.Tick += (sender, args) =>
@@ -230,6 +238,7 @@ namespace ClaudeDelegate
                 else if (Visible && running > 0 && character != claudeCharacter && (frame % 6 == 0 || frame % 12 == 11))
                     Invalidate(new Rectangle(4, 0, 28, MiniHeight));
             };
+            StartWatching();
             refresh.Start();
         }
 
@@ -406,6 +415,18 @@ namespace ClaudeDelegate
             }
         }
 
+        static void SaveSetting(string file, string value)
+        {
+            string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, value);
+                if (File.Exists(file)) File.Replace(temp, file, null);
+                else File.Move(temp, file);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+
         void AddTheme(string key, string label)
         {
             var item = new ToolStripMenuItem(label) { Tag = key };
@@ -414,7 +435,7 @@ namespace ClaudeDelegate
                 try
                 {
                     Directory.CreateDirectory(directory);
-                    File.WriteAllText(ThemePath, key);
+                    SaveSetting(ThemePath, key);
                 }
                 catch (IOException error)
                 {
@@ -530,7 +551,7 @@ namespace ClaudeDelegate
             try
             {
                 Directory.CreateDirectory(directory);
-                File.WriteAllText(MiniPath, String.Format("{0},{1},{2},{3}", miniItem.Checked ? 1 : 0, 1, point.X, point.Y));
+                SaveSetting(MiniPath, String.Format("{0},{1},{2},{3}", miniItem.Checked ? 1 : 0, 1, point.X, point.Y));
             }
             catch (IOException) { tray.ShowBalloonTip(3000, Text, "미니바 설정을 저장하지 못했습니다.", ToolTipIcon.Warning); }
             catch (UnauthorizedAccessException) { tray.ShowBalloonTip(3000, Text, "미니바 설정을 저장할 권한이 없습니다.", ToolTipIcon.Warning); }
@@ -551,8 +572,34 @@ namespace ClaudeDelegate
             SaveMini();
         }
 
-        static Point FitMini(Point point, Rectangle area)
+        [DllImport("user32.dll")]
+        static extern IntPtr WindowFromPoint(Point point);
+        [DllImport("user32.dll")]
+        static extern IntPtr GetAncestor(IntPtr window, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+        [DllImport("user32.dll")]
+        static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+
+        void KeepAboveTaskbar()
         {
+            if (!mini || !Visible || !pinned || dragOrigin.HasValue || menu.Visible) return;
+            var hit = WindowFromPoint(new Point(Left + Width / 2, Top + Height / 2));
+            if (hit == Handle || hit == IntPtr.Zero) return;
+            var name = new StringBuilder(64);
+            GetClassName(GetAncestor(hit, 2 /* GA_ROOT */), name, name.Capacity);
+            // Only raise above Explorer's taskbar, without taking keyboard focus.
+            if (name.ToString() == "Shell_TrayWnd" || name.ToString() == "Shell_SecondaryTrayWnd")
+                SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x13 /* NOSIZE | NOMOVE | NOACTIVATE */);
+        }
+
+        static Point FitMini(Point point, Screen screen)
+        {
+            var area = screen.WorkingArea;
+            int barHeight = screen.Bounds.Bottom - area.Bottom;
+            if (barHeight >= MiniHeight && point.Y + MiniHeight / 2 >= area.Bottom)
+                return new Point(Clamp(point.X, area.Left, area.Right - MiniWidth),
+                    area.Bottom + (barHeight - MiniHeight) / 2);
             return new Point(Clamp(point.X, area.Left, area.Right - MiniWidth),
                              Clamp(point.Y, area.Top, area.Bottom - MiniHeight));
         }
@@ -565,12 +612,15 @@ namespace ClaudeDelegate
             AutoScrollMinSize = Size.Empty;
             AutoScroll = false;
             TopMost = pinned;
-            var area = Screen.FromPoint(miniLocation ?? Cursor.Position).WorkingArea;
+            var screen = Screen.FromPoint(miniLocation ?? Cursor.Position);
+            var area = screen.WorkingArea;
             var start = new Point(area.Right - MiniWidth - PopupGap, area.Bottom - MiniHeight - PopupGap);
-            miniLocation = FitMini(miniLocation ?? start, area);
+            miniLocation = FitMini(miniLocation ?? start, screen);
             if (!IsHandleCreated) CreateHandle(); // Avoid the standard window minimum height on first show.
             Bounds = new Rectangle(miniLocation.Value, new Size(MiniWidth, MiniHeight));
             Show();
+            taskbarWatch.Enabled = pinned && Top >= screen.WorkingArea.Bottom;
+            KeepAboveTaskbar();
             RefreshUsage(codex);
             RefreshUsage(claude);
             Invalidate();
@@ -604,12 +654,14 @@ namespace ClaudeDelegate
                 dragging = false;
                 Cursor = Cursors.Hand;
                 miniLocation = Location;
+                taskbarWatch.Enabled = pinned && Top >= Screen.FromRectangle(Bounds).WorkingArea.Bottom;
                 SaveMini();
             }
             else if (ModifierKeys == Keys.Shift)
             {
                 pinned = !pinned;
                 TopMost = pinned;
+                taskbarWatch.Enabled = pinned && Top >= Screen.FromRectangle(Bounds).WorkingArea.Bottom;
                 miniTip.SetToolTip(this, null);
                 Invalidate();
             }
@@ -653,9 +705,13 @@ namespace ClaudeDelegate
                 (100 - value.Used.Value).ToString("0") + "%" + Countdown(value.ResetAt, now);
         }
 
-        static int MiniTextWidth(Graphics g, string text, Font font)
+        int MiniTextWidth(Graphics g, string text, Font font)
         {
-            return TextRenderer.MeasureText(g, text, font, new Size(Int32.MaxValue, MiniHeight),
+            string key = g.DpiX + "/" + font.Size + "/" + text;
+            int pixels;
+            if (miniWidths.TryGetValue(key, out pixels)) return pixels;
+            if (miniWidths.Count >= 128) miniWidths.Clear();
+            return miniWidths[key] = TextRenderer.MeasureText(g, text, font, new Size(Int32.MaxValue, MiniHeight),
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
         }
 
@@ -744,7 +800,7 @@ namespace ClaudeDelegate
             DrawMiniCount(g, 32, "실행", running, Ink);
             DrawMiniCount(g, 74, "대기", queued, Muted);
             using (var divider = new Pen(Border)) g.DrawLine(divider, 115, 6, 115, MiniHeight - 6);
-            DrawGauges(g);
+            if (g.ClipBounds.Right > CodexX) DrawGauges(g);
         }
 
         void OpenPopup()
@@ -767,20 +823,74 @@ namespace ClaudeDelegate
 
         async void RefreshUsage(UsageGauge gauge)
         {
-            if (gauge.Loading || DateTime.UtcNow - gauge.LastAttempt < TimeSpan.FromMinutes(1)) return;
+            var now = DateTime.UtcNow;
+            var elapsed = now - gauge.LastAttempt;
+            int minutes = gauge.Failed ? 1 << Math.Min(gauge.Failures, 3)
+                : mini && running + queued == 0 ? 5 : 1;
+            // Do not keep an expired countdown for the rest of an idle interval.
+            if (!gauge.Failed && gauge.Value != null && Expired(gauge.Value, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                minutes = 1;
+            if (gauge.Loading || (elapsed >= TimeSpan.Zero && elapsed < TimeSpan.FromMinutes(minutes))) return;
             gauge.Loading = true;
             gauge.LastAttempt = DateTime.UtcNow;
             try
             {
                 gauge.Value = await Task.Run(() => ReadUsage(gauge == codex));
-                gauge.Failed = false;
+                gauge.Failures = 0;
             }
-            catch (Exception) { gauge.Failed = true; }
+            catch (Exception) { gauge.Failures++; }
             finally
             {
                 gauge.Loading = false;
                 if (!IsDisposed && !Disposing && Visible) Invalidate();
             }
+        }
+
+        static bool Expired(Usage value, long now)
+        {
+            return value.ResetAt <= now || (value.Weekly != null && value.Weekly.ResetAt <= now);
+        }
+
+        // Bound the lifetime of both the Node reader and the CLI it launches.
+        [DllImport("kernel32.dll")]
+        static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+        [DllImport("kernel32.dll")]
+        static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+        [DllImport("kernel32.dll")]
+        static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+
+        static string RunReader(Process process)
+        {
+            IntPtr job = CreateJobObject(IntPtr.Zero, null);
+            try
+            {
+                bool assigned = job != IntPtr.Zero && AssignProcessToJobObject(job, process.Handle);
+                var output = process.StandardOutput.ReadToEndAsync();
+                process.BeginErrorReadLine();
+                try
+                {
+                    if (!process.WaitForExit(55000) || !output.Wait(2000))
+                    {
+                        if (!assigned && !process.HasExited)
+                        {
+                            using (var stop = Process.Start(new ProcessStartInfo(
+                                Path.Combine(Environment.SystemDirectory, "taskkill.exe"), "/T /F /PID " + process.Id)
+                                { UseShellExecute = false, CreateNoWindow = true })) stop.WaitForExit(3000);
+                        }
+                        throw new TimeoutException();
+                    }
+                    if (process.ExitCode != 0) throw new InvalidDataException();
+                    return output.Result;
+                }
+                finally
+                {
+                    if (assigned) TerminateJobObject(job, 1);
+                    if (!process.HasExited) process.Kill();
+                }
+            }
+            finally { if (job != IntPtr.Zero) CloseHandle(job); }
         }
 
         static Usage ReadUsage(bool isCodex)
@@ -795,15 +905,7 @@ namespace ClaudeDelegate
             };
             using (var process = Process.Start(info))
             {
-                var output = process.StandardOutput.ReadToEndAsync();
-                process.BeginErrorReadLine();
-                if (!process.WaitForExit(55000))
-                {
-                    process.Kill();
-                    throw new TimeoutException();
-                }
-                if (process.ExitCode != 0) throw new InvalidDataException();
-                using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(output.GetAwaiter().GetResult())))
+                using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(RunReader(process))))
                 {
                     var usage = (Usage)new DataContractJsonSerializer(typeof(Usage)).ReadObject(stream);
                     if (usage == null || !usage.Used.HasValue || Double.IsNaN(usage.Used.Value)
@@ -906,12 +1008,48 @@ namespace ClaudeDelegate
             return result;
         }
 
+        void StartWatching()
+        {
+            if (!Directory.Exists(directory)) return;
+            var watcher = new FileSystemWatcher(directory, "run-*.json");
+            try
+            {
+                FileSystemEventHandler dirty = (s, e) => System.Threading.Interlocked.Exchange(ref activityDirty, 1);
+                watcher.Created += dirty;
+                watcher.Changed += dirty;
+                watcher.Deleted += dirty;
+                watcher.Renamed += (s, e) => dirty(s, e);
+                watcher.Error += (s, e) => System.Threading.Interlocked.Exchange(ref activityDirty, 1);
+                watcher.EnableRaisingEvents = true;
+                activityWatcher = watcher;
+            }
+            catch (IOException) { watcher.Dispose(); }
+            catch (System.ComponentModel.Win32Exception) { watcher.Dispose(); }
+            catch (UnauthorizedAccessException) { watcher.Dispose(); }
+        }
+
+        static long MinuteKey(Usage value, long now)
+        {
+            return value == null || !value.ResetAt.HasValue ? 0 : Math.Max(0L, (value.ResetAt.Value - now + 59) / 60);
+        }
+
         void RefreshActivity()
         {
             var now = DateTime.UtcNow;
-            try { rows = ReadActivity(now); }
-            catch (IOException) { return; }
-            catch (UnauthorizedAccessException) { return; }
+            int oldRunning = running, oldQueued = queued;
+            // Periodic reconciliation also expires records from crashed writers.
+            bool scan = System.Threading.Interlocked.Exchange(ref activityDirty, 0) != 0 ||
+                activityWatcher == null || now >= nextScan || nextScan - now > TimeSpan.FromSeconds(10);
+            if (scan)
+            {
+                try
+                {
+                    rows = ReadActivity(now);
+                    nextScan = now.AddSeconds(rows.Count == 0 ? 10 : 2);
+                }
+                catch (IOException) { nextScan = now; }
+                catch (UnauthorizedAccessException) { nextScan = now; }
+            }
             running = 0;
             queued = 0;
             foreach (var row in rows)
@@ -928,13 +1066,25 @@ namespace ClaudeDelegate
             {
                 RefreshUsage(codex);
                 RefreshUsage(claude);
-                if (!mini) PlacePopup();
+                if (!mini) { if (scan) PlacePopup(); }
                 else if (!dragOrigin.HasValue)
                 {
-                    var area = Screen.FromRectangle(Bounds).WorkingArea;
-                    if (!area.Contains(Bounds)) Location = FitMini(Location, area);
+                    var screen = Screen.FromRectangle(Bounds);
+                    var target = FitMini(Location, screen);
+                    if (Location != target) Location = target;
+                    taskbarWatch.Enabled = pinned && Top >= screen.WorkingArea.Bottom;
                 }
-                Invalidate();
+                if (!mini && scan) Invalidate();
+                if (mini)
+                {
+                    if (oldRunning != running || oldQueued != queued) Invalidate(new Rectangle(0, 0, CodexX, MiniHeight));
+                    long seconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    long key = MinuteKey(codex.Value, seconds) + MinuteKey(claude.Value, seconds)
+                        + MinuteKey(codex.Value == null ? null : codex.Value.Weekly, seconds)
+                        + MinuteKey(claude.Value == null ? null : claude.Value.Weekly, seconds);
+                    if (key != countdownKey) Invalidate(new Rectangle(CodexX, 0, MiniWidth - CodexX, MiniHeight));
+                    countdownKey = key;
+                }
             }
             UpdateTrayIcon();
             UpdateAnimation();
@@ -943,8 +1093,9 @@ namespace ClaudeDelegate
         void UpdateAnimation()
         {
             if (Disposing || IsDisposed) return;
+            if (!Visible || !mini) taskbarWatch.Stop();
             animate.Enabled = running > 0 || (Visible && !mini && rows.Count == 0);
-            refresh.Interval = rows.Count > 0 || Visible ? 500 : 1500;
+            refresh.Interval = rows.Count > 0 ? 500 : 2000;
         }
 
         enum Style { Claude, Wing, Minty }
@@ -1208,7 +1359,7 @@ namespace ClaudeDelegate
                     if (dragging)
                     {
                         Cursor = Cursors.SizeAll;
-                        Location = FitMini(new Point(dragStart.X + dx, dragStart.Y + dy), Screen.FromPoint(now).WorkingArea);
+                        Location = FitMini(new Point(dragStart.X + dx, dragStart.Y + dy), Screen.FromPoint(now));
                     }
                     return;
                 }
@@ -1391,7 +1542,9 @@ namespace ClaudeDelegate
         {
             if (disposing && !IsDisposed)
             {
+                if (activityWatcher != null) activityWatcher.Dispose();
                 refresh.Dispose();
+                taskbarWatch.Dispose();
                 animate.Dispose();
                 tray.Visible = false;
                 tray.Dispose();

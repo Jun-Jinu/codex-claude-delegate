@@ -628,7 +628,7 @@ function orchestrationFixture(t, modelScript) {
     else if (command === '-p') {
       let input = '';
       for await (const chunk of process.stdin) input += chunk;
-      const packet = JSON.parse(input);
+      const packet = input.startsWith('/design ') ? { task:'design' } : JSON.parse(input);
       const finish = payload => console.log(JSON.stringify({type:'result',subtype:'success',...payload}));
       log('task:' + packet.task);
       ${modelScript}
@@ -1124,6 +1124,32 @@ test('quota pauses queued work and asks for a decision without treating every 42
   assert.equal(state.results[1].resultFile,null);
   assert(!fs.readFileSync(f.log,'utf8').includes('task:pending'));
   assert.equal(usageDecision({api_error_status:429}).kind,'rate_limit');
+  const reset = label => usageDecision({api_error_status:429,result:'weekly limit reached · resets '+label},'','2026-12-21T00:00:00Z');
+  assert.equal(reset('2026-12-21T04:00:00Z').resetAt,Date.parse('2026-12-21T04:00:00Z')/1000);
+  assert.equal(reset('2026-13-21T04:00:00Z').resetLabel,null);
+  assert.equal(reset('18:00 UTC').resetAt,Date.parse('2026-12-21T18:00:00Z')/1000);
+});
+
+test('interrupted creation retains its canvas and original count across repeated staging', async t => {
+  const url = 'https://claude.ai/artifact/interrupted';
+  const f = orchestrationFixture(t,`
+    console.log(JSON.stringify({message:{content:[{type:'tool_use',id:'a',name:'mcp__claude-artifacts__create_from_type'}]}}));
+    console.log(JSON.stringify({message:{content:[{type:'tool_result',tool_use_id:'a',content:[{type:'text',text:JSON.stringify({url:'${url}'})}]}]}}));
+    console.log('x'.repeat(4300000));
+  `);
+  const run = await f.invoke(['design','--request','-','--claude',f.cli,'--out',f.out],{authorization:'create',brief:'mock',count:3});
+  const result = JSON.parse(run.stdout);
+  assert.equal(result.error,'output-limit');
+  assert.equal(result.url,url);
+  const work = path.join(f.out,'work');
+  const staged = fs.mkdtempSync(path.join(work,'artboards-'));
+  for (const dir of [work,staged]) fs.writeFileSync(path.join(dir,'A.dc.html'),'same');
+  const next = fs.mkdtempSync(path.join(f.base,'next-'));
+  const plan = designPlan({resumeRun:f.out},next);
+  assert.equal(plan.target,url);
+  assert.equal(plan.count,3);
+  assert.equal(fs.readFileSync(path.join(next,'A.dc.html'),'utf8'),'same');
+  assert.throws(()=>designPlan({resumeRun:f.out,count:1},next),/count/);
 });
 
 test('design analysis does not pass project text or read outside the selected root', t => {
@@ -1135,7 +1161,7 @@ test('design analysis does not pass project text or read outside the selected ro
   assert.throws(()=>analyzeProject({root:f.root,files:['../theme.css']}));
 });
 
-test('versioned design keeps edits, checks counts and hands only the approved board to implementation', t => {
+test('versioned design keeps edits, checks counts and hands only the approved board to implementation', async t => {
   const f = fixture(t);
   const url = 'https://claude.ai/artifact/example';
   const board = 'Home.dc.html';
@@ -1198,4 +1224,29 @@ test('versioned design keeps edits, checks counts and hands only the approved bo
   assert(!packetText.includes('variation'));
   const restored = publish('v4',{parentRun:variant,version:'v3',board,operation:'restore',restoreRun:parentRun},{[board]:'original'});
   assert.deepEqual(designHistory(restored).map(item=>item.version),['v4','v3','v2','v1']);
+  const moved = structuredClone(canvas);
+  moved.boards[board].x = 45;
+  const latest = publish('moved',{operation:'sync',url,parentRun:synced},
+    {'canvas.json':JSON.stringify(moved),[board]:'user edit'},'moved');
+  assert.deepEqual(designHistory(latest)[0].changes,{added:[],removed:['B.dc.html'],modified:[],layout:[board]});
+  const source = 'a'.repeat(8191)+'😀'+'가'.repeat(180000);
+  const big = publish('big',{parentRun:latest,version:'moved',board,operation:'revise'},{[board]:source});
+  verifyDesign(big,{version:'big',status:'verified',evidence:'checked'});
+  const out = path.join(f.base,'handoff');
+  prepare({...request,design:{run:big,version:'big',board}},out,f.env);
+  const ref = JSON.parse(verifyFreshness(out).packetText).designReference;
+  assert.equal(ref.source,undefined);
+  const dir = path.join(out,'attempt-1');
+  fs.mkdirSync(dir);
+  const config = {designHash:ref.sha256,auditPath:path.join(dir,'tools.jsonl')};
+  let offset=0, text='';
+  while (offset!==null) {
+    const part = await executeTool(config,'read_design',{offset});
+    text += part.content;
+    offset=part.nextOffset;
+  }
+  assert.equal(text,source);
+  fs.appendFileSync(path.join(out,'design-source.html'),'changed');
+  assert.throws(()=>verifyFreshness(out),/design has changed/);
+  await assert.rejects(executeTool(config,'read_design',{}),/design has changed/);
 });
