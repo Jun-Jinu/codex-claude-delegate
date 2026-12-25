@@ -7,6 +7,7 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { analyzeProject } from './design-analysis.mjs';
+import { previewHtml } from './design-responsive.mjs';
 import { designHistory, designPlan, finishDesign, selectedDesign, snapshot, verifyDesign } from './design-versions.mjs';
 import { withActivity } from './activity-monitor.mjs';
 
@@ -1014,7 +1015,7 @@ function watchCreation(checkpoint) {
 }
 
 async function design(request, claude, activity, out) {
-  const fields = ['authorization','brief','resumeRun','operation','count','project','context','screens','comparison','corrections','parentRun','board','version','restoreRun','url'];
+  const fields = ['authorization','brief','resumeRun','operation','count','project','context','screens','comparison','review','corrections','parentRun','board','version','restoreRun','url'];
   if (!request || !['authorization','brief'].every(k => typeof request[k] === 'string' && request[k].trim()) ||
       Object.keys(request).some(k => !fields.includes(k)) || request.brief.length > 16000)
     throw new Error('design requires authorization, a brief up to 16000 characters and supported design options');
@@ -1040,7 +1041,7 @@ async function design(request, claude, activity, out) {
     const { executable, afterVersion } = await checkClaude(claude,{cwd,env},path.join(directory,'update.json'));
     result.claudeVersion = afterVersion;
     const sync = plan.operation === 'sync';
-    const stage = { command:process.execPath, args:[fileURLToPath(new URL('./design-stage.mjs',import.meta.url)),cwd,plan.operation,plan.board ?? '',plan.comparison ? String(plan.count) : ''] };
+    const stage = { command:process.execPath, args:[fileURLToPath(new URL('./design-stage.mjs',import.meta.url)),cwd,plan.operation,plan.board ?? '',plan.comparison ? String(plan.count) : '',plan.review?'review':''] };
     const disabled = ['share_artifact','delete_artifact','publish_version','db_write_files'];
     if (plan.target) disabled.push('create_from_type');
     if (sync) disabled.push('publish_files');
@@ -1127,6 +1128,15 @@ async function design(request, claude, activity, out) {
 
 export async function main(argv) {
   const [command, ...args] = argv;
+  if (command==='design-preview' && args.length===1) {
+    const run=path.resolve(args[0]);
+    const current=snapshot(run);
+    const {snapshotHash}=JSON.parse(fs.readFileSync(path.join(run,'result.json'),'utf8'));
+    const target=path.join(run,'responsive.html');
+    fs.writeFileSync(target,previewHtml(current,snapshotHash),{flag:'wx',mode:0o600});
+    console.log(JSON.stringify({target,version:current.version,widths:current.review.widths}));
+    return;
+  }
   if (command === 'design-snapshot' && args.length === 1) {
     console.log(JSON.stringify(snapshot(args[0]),null,2));
     return;

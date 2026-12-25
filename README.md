@@ -28,6 +28,8 @@ Node.js 20 이상과 본인의 Claude 구독에 로그인된 Claude Code CLI가 
 
 ### 선택 사항 / FolioRook Docs 화면 캡처
 
+기존 도구 모음의 명령 보존을 확인할 때는 [명령 대조와 너비별 검증](claude-delegate/references/design.md#명령-대조와-너비별-검증)을 참고하세요. 로컬에서 Rust 콜백과 아이콘, 툴팁, 기본 단축키 후보를 확인하고 검토한 명령 목록과 기준 폭만 요청에 추가합니다. 비교표에는 각 안의 이동 경로와 좁은 화면에서의 규칙이 들어갑니다. `design-preview`는 실행 폴더에 시안별 정적 검증 화면을 만듭니다. `design-verify`는 지정한 폭 전체에서 명령 누락과 미등록 명령, 잘림 등의 문제가 남아 있으면 검증을 거부합니다.
+
 Windows용 Docs 디버그 빌드가 있으면 [foliorook-design MCP 설정 예시](claude-delegate/mcp/foliorook-design/config.example.toml)를 사용할 수 있습니다. 스킬 설치만으로 서버가 등록되지는 않습니다.
 
 1. Python과 같은 환경에 Pillow를 설치하고 Docs에 로그인합니다. 예시의 Python, 설치한 스킬 안의 서버, 신뢰하는 로컬 디버그 실행 파일 경로를 내 PC에 맞춥니다.

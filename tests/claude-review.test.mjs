@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { designPlan, finishDesign, designHistory, verifyDesign } from '../claude-delegate/scripts/design-versions.mjs';
 import { comparisonBoard, decisionFile } from '../claude-delegate/scripts/design-comparison.mjs';
 import { analyzeProject } from '../claude-delegate/scripts/design-analysis.mjs';
+import { auditRows, verifyMeasurements } from '../claude-delegate/scripts/design-responsive.mjs';
 import { usageDecision, designOutcome, prepare, verifyFreshness, selectAttempt, checkedEnvironment, buildArguments, findClaude, capture, run, configuredModel, claudeResetAt } from '../claude-delegate/scripts/claude-review.mjs';
 import { executeTool, collectChanges } from '../claude-delegate/scripts/implementation-server.mjs';
 import { codexGauge, readCodexUsage } from '../claude-delegate/scripts/codex-usage.mjs';
@@ -1167,6 +1168,32 @@ test('design analysis does not pass project text or read outside the selected ro
   assert.deepEqual(tokens.base,{face:'#fffffe','ctl-h':'34px','radius-card':'6','space-md':'16'});
   assert.equal(tokens.compact['ctl-h'],'30px');
   assert.deepEqual([tokens.dark.face,tokens.dark.bg,tokens.light.text],['#212224','#000001','#020000']);
+  fs.writeFileSync(path.join(f.root,'commands.rs'),'fn width_picker() { menu(icons::FONT_WIDTH, "너비"); self.set_width(); }');
+  const local=analyzeProject({root:f.root,files:['commands.rs'],bindings:true});
+  assert.deepEqual(local.bindingHints[0].icons,['FONT_WIDTH']);
+  assert.deepEqual(local.bindingHints[0].callbacks,['set_width']);
+  assert(!JSON.stringify(local.summary).includes('FONT_WIDTH'));
+});
+
+test('responsive command review requires complete routes at each width and binds evidence to the snapshot',()=>{
+  const board='A.dc.html';
+  const review={widths:[976,1080,1480],commands:[{id:'width',label:'장평',from:'글꼴',callback:'width_picker'}]};
+  const rows=review.widths.map(width=>({board,width,viewport:width,errors:[],panels:['글꼴'],buttons:[
+    {label:'글꼴',display:'글꼴',more:['width']},{label:'장평',display:'장평',more:[],panel:'글꼴'}
+  ]}));
+  const snapshot={review,version:'v1',files:{'canvas.json':JSON.stringify({boards:{[board]:{}}})}};
+  const evidence={version:'v1',snapshotHash:'abc',rows};
+  assert.equal(verifyMeasurements(snapshot,'abc',evidence).length,3);
+  assert.throws(()=>verifyMeasurements(snapshot,'other',evidence),/snapshot/);
+  assert.throws(()=>auditRows(review,[board],rows.slice(1)),/every/);
+  rows[0].buttons[1].display='텍스트 효과';
+  assert.throws(()=>verifyMeasurements({...snapshot,review:{...review,forbidden:['텍스트 효과']}},'abc',evidence),/불일치/);
+  rows[0].buttons=[{label:'텍스트 효과',display:'텍스트 효과',more:[],shortcut:'Ctrl+D'}];
+  rows[1].buttons[0].more=['invented'];
+  rows[2].buttons.pop();
+  const issues=auditRows(review,[board],rows).map(r=>r.errors);
+  assert(issues[0].length>=3 && issues[1].length>=2 && issues[2].length===1);
+  assert.throws(()=>verifyMeasurements(snapshot,'abc',evidence),/Unresolved/);
 });
 
 test('versioned design keeps edits, checks counts and hands only the approved board to implementation', async t => {
@@ -1220,6 +1247,7 @@ test('versioned design keeps edits, checks counts and hands only the approved bo
   assert.throws(()=>comparisonBoard({...data,winner:variants[0]},variants),/highest/);
   assert.throws(()=>comparisonBoard({...data,rows:rows.slice(1)},variants));
   const decision = comparisonBoard(data,variants);
+  assert.throws(()=>comparisonBoard(data,variants,true),/route/);
   assert(!decision.includes(data.baseline));
   const designs = Object.fromEntries(variants.map((file,i)=>[file,'variant '+i]));
   const layout = names=>JSON.stringify({boards:Object.fromEntries(names.map(name=>[name,{}]))});

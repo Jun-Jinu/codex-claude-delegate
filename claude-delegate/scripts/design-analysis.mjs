@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { bindingHints } from './design-commands.mjs';
 
 // Extract a bounded vocabulary, never arbitrary lines, URLs, file paths or component bodies.
 const source = /\.(rs|css|scss|less|vue|svelte|tsx|jsx|dart|swift|kt|qml|html|xml|js|ts)$/i;
@@ -69,7 +70,9 @@ function collectTokens(name, text, tokens, breakpoints) {
   if (/\.rs$/i.test(name)) rustPalette(text,token);
 }
 
-export function analyzeProject({ root, files } = {}) {
+export function analyzeProject({ root, files, bindings = false } = {}) {
+  if (bindings && !Array.isArray(files)) throw Error('Select explicit source files for local command hints');
+  const hints=[];
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw Error('Specify an absolute UI project root');
   root = fs.realpathSync(root);
   if (path.parse(root).root === root || !fs.statSync(root).isDirectory()) throw Error('Choose a project or UI subdirectory');
@@ -116,6 +119,7 @@ export function analyzeProject({ root, files } = {}) {
     }
     const text = fs.readFileSync(full, 'utf8').replace(/\/\*[\s\S]*?\*\//g,'');
     collectTokens(name,text,tokens,breakpoints);
+    if (bindings) hints.push(...bindingHints(name,text));
     bytes += stat.size;
     analyzed.push(name);
     add('formats', path.extname(name).slice(1).toLowerCase());
@@ -133,5 +137,5 @@ export function analyzeProject({ root, files } = {}) {
     [key, [...counts].sort((a,b) => b[1] - a[1]).slice(0, 12).map(([value]) => value)]));
   if (Object.values(tokens).some(t=>Object.keys(t).length)) summary.tokens=tokens;
   if (breakpoints.size) summary.breakpoints=[...breakpoints];
-  return { analyzed, truncated, summary };
+  return { analyzed, truncated, summary, ...(bindings ? {bindingHints:hints} : {}) };
 }

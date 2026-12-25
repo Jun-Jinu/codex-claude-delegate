@@ -5,7 +5,7 @@ import readline from 'node:readline';
 import { checkAppend } from './design-versions.mjs';
 import { comparisonBoard, decisionFile } from './design-comparison.mjs';
 
-const [work,operation,board,comparisonCount] = process.argv.slice(2);
+const [work,operation,board,comparisonCount,review] = process.argv.slice(2);
 const existing = operation === 'append' ? JSON.parse(fs.readFileSync(path.join(work,'canvas.json'),'utf8')) : null;
 const root = fs.mkdtempSync(path.join(work, 'artboards-'));
 // A blank-canvas resume can reuse boards written by the interrupted attempt.
@@ -34,7 +34,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
       if (comparisonCount && name===decisionFile) {
         const variants = [...stagedNames()].filter(f=>f.endsWith('.dc.html') && f!==decisionFile);
         if (variants.length!==Number(comparisonCount)) throw Error('Stage all '+comparisonCount+' product boards first');
-        content = comparisonBoard(JSON.parse(content),variants);
+        content = comparisonBoard(JSON.parse(content),variants,review);
       }
       if (name === 'canvas.json') {
         const canvas = JSON.parse(content);

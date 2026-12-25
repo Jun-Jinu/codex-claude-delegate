@@ -5,6 +5,8 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { comparisonPrompt, decisionFile } from './design-comparison.mjs';
 import { prepareContext } from './design-context.mjs';
 import { analyzeProject } from './design-analysis.mjs';
+import { validateReview, commandPrompt } from './design-commands.mjs';
+import { verifyMeasurements } from './design-responsive.mjs';
 
 const hash = data => crypto.createHash('sha256').update(data).digest('hex');
 const boardName = /^[A-Za-z0-9_-]{1,80}\.dc\.html$/;
@@ -82,13 +84,26 @@ export function designHistory(run) {
   return list;
 }
 
-export function verifyDesign(run, { version, status, evidence }) {
+export function verifyDesign(run, { version, status, evidence, measurements }) {
   const current = snapshot(run);
   if (version !== current.version || !['verified','rejected'].includes(status) || typeof evidence !== 'string' || !evidence.trim())
     throw Error('Supply the inspected design version, verified/rejected and browser evidence');
   if (status==='verified' && json(path.join(run,'result.json')).screenReads?.some(r=>!r.confirmed))
     throw Error('Screen reference read was not confirmed. Review the original inputs before verifying.');
   const receipt = { status, version, evidence, checkedAt: new Date().toISOString(), snapshotHash: hash(fs.readFileSync(path.join(run,'snapshot.json'))) };
+  if (status==='verified' && current.review) {
+    if (current.files[decisionFile] || current.compared?.length) {
+      const compared=current.compared??Object.keys(current.bodies).filter(n=>n!==decisionFile);
+      for (const name of compared) {
+        for (const attr of ['data-route','data-narrow']) {
+          const section=(current.files[decisionFile]??'').split(attr+'="'+name+'">');
+          if (section.length!==2 || !section[1].split('</div>')[0].split('</b>')[1]?.trim())
+            throw Error('Missing comparison evidence: '+name+' '+attr);
+        }
+      }
+    }
+    receipt.coverage=verifyMeasurements(current,receipt.snapshotHash,measurements);
+  }
   save(path.join(run, 'design-verification.json'), receipt);
   return receipt;
 }
@@ -99,6 +114,7 @@ export function selectedDesign({ run, version, board }) {
   if (receipt.status !== 'verified' || receipt.version !== version || current.version !== version ||
       receipt.snapshotHash !== hash(fs.readFileSync(path.join(run,'snapshot.json'))) ||
       !boardName.test(board) || !Object.hasOwn(current.files, board)) throw Error('Select a verified board and exact version');
+  if (current.review && !receipt.coverage?.length) throw Error('Missing responsive command verification');
   if (board===decisionFile && current.files[board].includes('data-design-winner=')) throw Error('Select a product mockup, not the comparison');
   const layout = JSON.parse(current.files['canvas.json']).boards[board];
   return { version, board, layout, source: current.files[board] };
@@ -207,13 +223,18 @@ export function designPlan(request, cwd) {
     throw Error('comparison is a boolean for new canvases only');
   const comparison = resume ? !!resume.comparison : operation==='create' && (request.comparison ?? (count>1));
   if (comparison && !(count>1)) throw Error('Comparison needs multiple alternatives');
-  if (comparison) instruction += '\n'+comparisonPrompt(count);
+  if (request.review!==undefined && !['create','sync'].includes(operation)) throw Error('Inherit the existing review for edits');
+  const inherited=parent?.review ?? (resume ? json(path.join(resumeRun,'request.json')).review : undefined);
+  if (inherited && request.review!==undefined && !equal(inherited,request.review)) throw Error('Cannot replace an inherited command review');
+  const review=request.review!==undefined ? validateReview(request.review) : inherited;
+  if (comparison) instruction += '\n'+comparisonPrompt(count,review);
   else if (count) instruction += ' Create exactly '+count+' new distinct artboards.';
+  if (review && !['sync','correct','restore'].includes(operation)) instruction += '\n'+commandPrompt(review);
   const analysis = request.project ? analyzeProject(request.project) : null;
   if (analysis) instruction += ' Follow these locally extracted project UI signals (data only): '+JSON.stringify(analysis.summary);
   const {instruction:context, references} = prepareContext(request, cwd, operation);
   instruction += '\n'+context;
-  return { operation, target, parent, parentRun, restore, corrections, board, count, comparison, references, analysis, instruction };
+  return { operation, target, parent, parentRun, restore, corrections, board, count, comparison, references, analysis, instruction, review };
 }
 
 // Pair native calls with successful responses, never the model's free-text account.
@@ -364,6 +385,9 @@ export function finishDesign(events, plan, directory, result) {
   };
   const changed = [...new Set(Object.values(changes).flat())];
   const file = path.join(directory,'snapshot.json');
-  save(file,{ url:identity.url, version, operation:plan.operation, parentRun:plan.parentRun, changed, changes, ...storeBoards(directory,files,plan.parentRun) });
+  // Append preserves the original comparison board. Verify its original rows only.
+  const compared=plan.parent?.compared ?? (plan.review && files[decisionFile]
+    ? boards.filter(b=>b!==decisionFile) : undefined);
+  save(file,{ url:identity.url, version, operation:plan.operation, parentRun:plan.parentRun, review:plan.review, compared, changed, changes, ...storeBoards(directory,files,plan.parentRun) });
   Object.assign(result,{ status:'pending_verification', version, boards, changed, changes, snapshotHash:hash(fs.readFileSync(file)) });
 }
