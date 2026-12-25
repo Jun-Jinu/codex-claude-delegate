@@ -26,17 +26,11 @@ Node.js 20 이상과 본인의 Claude 구독에 로그인된 Claude Code CLI가 
 
 [디자인 모드 사용법](claude-delegate/SKILL.md#디자인-모드)에 따라 실행한 뒤 링크를 열어 화면을 확인하세요. 실행 폴더에는 요청, 시안과 도구 응답이 남으므로 공개 저장소에 올리지 마세요.
 
-### 선택 사항 / FolioRook Docs 화면 캡처
+### 명령 검증과 선택형 제품 확장
 
 기존 도구 모음의 명령 보존을 확인할 때는 [명령 대조와 너비별 검증](claude-delegate/references/design.md#명령-대조와-너비별-검증)을 참고하세요. 로컬에서 Rust 콜백과 아이콘, 툴팁, 기본 단축키 후보를 확인하고 검토한 명령 목록과 기준 폭만 요청에 추가합니다. 비교표에는 각 안의 이동 경로와 좁은 화면에서의 규칙이 들어갑니다. `design-preview`는 실행 폴더에 시안별 정적 검증 화면을 만듭니다. `design-verify`는 지정한 폭 전체에서 명령 누락과 미등록 명령, 잘림 등의 문제가 남아 있으면 검증을 거부합니다.
 
-Windows용 Docs 디버그 빌드가 있으면 [foliorook-design MCP 설정 예시](claude-delegate/mcp/foliorook-design/config.example.toml)를 사용할 수 있습니다. 스킬 설치만으로 서버가 등록되지는 않습니다.
-
-1. Python과 같은 환경에 Pillow를 설치하고 Docs에 로그인합니다. 예시의 Python, 설치한 스킬 안의 서버, 신뢰하는 로컬 디버그 실행 파일 경로를 내 PC에 맞춥니다.
-2. Codex 설정 파일의 기존 내용을 유지하고 해당 MCP 항목만 추가하거나 갱신합니다. 기본 위치는 `~/.codex/config.toml`입니다. `codex mcp get foliorook-design`으로 등록을 확인한 뒤 새 세션에서 사용합니다.
-3. “Docs 홈 리본을 1080px 다크 모드로 열고 단락 메뉴를 캡처해줘”라고 요청합니다. [지원하는 폭과 상태](claude-delegate/references/design.md#캡처-경로-선택)를 확인하세요.
-
-서버는 임시 문서와 별도 Docs 설정 폴더를 사용합니다. 앱 자체 로그인은 유지됩니다. 앱의 내장 캡처로 리본 영역을 잘라 MCP 클라이언트에 반환합니다. 설치판의 개인 설정이나 열린 문서를 수집하지 않습니다. 캡처한 이미지가 요청한 메뉴인지 확인한 뒤 필요한 범위만 디자인 참고 자료로 선택합니다.
+Windows에서 FolioRook을 사용하는 경우 별도 [전용 스킬과 MCP](foliorook-design/SKILL.md)를 설치할 수 있습니다. 기존 사용자도 [설정 예시](foliorook-design/config.example.toml)에 맞게 서버 경로를 변경하세요. 범용 스킬은 이 확장 없이도 사용할 수 있습니다.
 
 캔버스 확인은 별도로 연결된 Aside MCP를 우선합니다. 확인된 오류가 여러 보드에 있으면 `correct`로 지정한 보드와 비교표만 한 번에 수정하고 렌더링을 다시 확인할 수 있습니다. 버전이 달라졌으면 먼저 동기화합니다.
 

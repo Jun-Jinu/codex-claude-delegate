@@ -1,0 +1,10 @@
+# Copy only this section to your Codex configuration and adjust both local paths.
+[mcp_servers.foliorook-design]
+command = "C:/Python313/python.exe"
+args = ["-I", "-B", "-u", "C:/Users/USER/.codex/mcp/foliorook-design/server.py"]
+tool_timeout_sec = 110
+
+[mcp_servers.foliorook-design.env]
+FOLIOROOK_ROOT = "C:/work/suite"
+# Optional override for a separate Docs checkout
+# FOLIOROOK_DOCS_EXE = "C:/work/docs/target/debug/docutine.exe"
