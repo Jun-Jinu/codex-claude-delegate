@@ -1,6 +1,6 @@
 interface:
   display_name: "클로드 구현, 검토, 디자인"
-  short_description: "Claude에 구현, 검토, 디자인 캔버스 시안 제작을 맡기고 결과를 확인합니다"
+  short_description: "Claude에 구현, 검토, 현재 화면 기반 시안 제작과 근거 있는 추천을 맡깁니다"
   default_prompt: "Use $claude-delegate to design the task in Codex and delegate implementation to Claude."
 policy:
   allow_implicit_invocation: true

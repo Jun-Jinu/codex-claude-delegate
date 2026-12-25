@@ -9,7 +9,7 @@ Node.js 20 이상과 본인의 Claude 구독에 로그인된 Claude Code CLI가 
 1. Codex 채팅에 아래 문장을 입력합니다.
 
    ```text
-   $skill-installer Jun-Jinu/codex-claude-delegate 저장소에서 --ref codex/design-workflow --path claude-delegate 옵션으로 설치해줘.
+   $skill-installer Jun-Jinu/codex-claude-delegate 저장소에서 --ref main --path claude-delegate 옵션으로 설치해줘.
    ```
 
 2. 새 Codex 채팅에서 아래처럼 요청합니다. 기본 모델은 `opus`입니다.
@@ -22,7 +22,7 @@ Node.js 20 이상과 본인의 Claude 구독에 로그인된 Claude Code CLI가 
 
 “Claude 디자인 캔버스에 독서 앱 홈 화면 두 안을 그려줘”라고 요청하면 한 캔버스에 여러 아트보드를 만들 수 있습니다. Claude Code에서 Artifacts와 Design 유형을 사용할 수 있어야 합니다. 실제 실행은 구독 사용량을 소모하고 claude.ai에 비공개 결과물을 저장합니다.
 
-기존 제품의 UI를 참고할 때는 지정한 소스에서 색상, 서체, 간격, 컴포넌트 등을 로컬로 분석해 요약만 전달합니다. 프로젝트 파일을 자동으로 첨부하지 않습니다. 전용 MCP는 캔버스 구성과 아트보드 파일을 준비합니다. 업로드에는 Claude의 Read 도구와 Artifacts MCP를 사용합니다. Read 범위는 프롬프트로 제한하며 사용자 권한 설정이 적용됩니다.
+새 디자인은 기본 5개 시안과 별도 비교표를 만듭니다. 수량을 지정할 수 있고 단일안에는 비교표를 추가하지 않습니다. 기존 제품은 화면과 디자인 규칙을 대조하고 지정한 소스에서 테마 토큰과 컴포넌트 등을 로컬로 분석해 요약을 전달합니다. 명시적으로 선별한 화면 이미지가 있다면 Claude에 비공개 참고용으로 전달합니다. 프로젝트 파일을 자동으로 첨부하지 않습니다. 전용 MCP는 캔버스 구성과 아트보드 파일을 준비합니다. 업로드에는 Claude의 Read 도구와 Artifacts MCP를 사용합니다. Read 범위는 프롬프트로 제한하며 사용자 권한 설정이 적용됩니다.
 
 [디자인 모드 사용법](claude-delegate/SKILL.md#디자인-모드)에 따라 실행한 뒤 링크를 열어 화면을 확인하세요. 실행 폴더에는 요청, 시안과 도구 응답이 남으므로 공개 저장소에 올리지 마세요.
 

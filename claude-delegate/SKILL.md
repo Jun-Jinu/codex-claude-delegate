@@ -1,6 +1,6 @@
 ---
 name: claude-delegate
-description: Analyze existing UI, create and version private Claude Design mockups, and implement a selected board. Ask how to proceed on usage limits. Delegate scoped implementation or code review to the user's Claude Code subscription, including parallel sessions and follow-ups. Check the subscription's remaining five-hour usage on request.
+description: Analyze rendered UI and design systems, compare private Claude Design mockups with an evidence-based recommendation, and implement a selected board. Ask how to proceed on usage limits. Delegate scoped implementation or code review to the user's Claude Code subscription, including parallel sessions and follow-ups. Check the subscription's remaining five-hour usage on request.
 ---
 
 # Claude에게 구현, 검토, 디자인 위임
@@ -21,7 +21,7 @@ description: Analyze existing UI, create and version private Claude Design mocku
 
 ## 디자인 모드
 
-새 시안, 기존 프로젝트 기반 시안, 파생안, 수정, 버전 비교와 복구, 선택안 구현에는 [디자인 작업 절차](references/design.md)를 읽는다. 검토만 요청했으면 시안을 생성하지 않는다. 기존 앱의 경우 `design-analyze`로 필요한 UI 영역만 분석하고 `project`에 같은 범위를 지정한다. 사용자 요청 수량은 `count`에 넣는다.
+새 시안, 기존 프로젝트 기반 시안, 파생안, 수정, 버전 비교와 복구, 선택안 구현에는 [디자인 작업 절차](references/design.md)를 읽는다. 검토만 요청했으면 시안을 생성하지 않는다. 기존 앱은 Codex가 실제 화면, 적용할 디자인 문서, 공통 부품과 대상 코드부터 대조한다. `design-analyze`와 `project`에 같은 범위를 지정하고 `context`에 관찰, 고정 조건, 변경 범위를 구분한다. 전달 가능한 화면은 `screens`로 제공한다. 새 캔버스는 기본 시안 5개와 별도 비교표를 만들며 명시한 수량은 `count`로 우선한다. Claude의 추천을 현재 화면과 독립적으로 대조하고 근거, 한계, 검증 결과를 보고한다.
 
 ```text
 node <skill>/scripts/claude-review.mjs design --request <design.json> [--out <new-directory>]

@@ -9,6 +9,7 @@ import { EventEmitter, once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { designPlan, finishDesign, designHistory, verifyDesign } from '../claude-delegate/scripts/design-versions.mjs';
+import { comparisonBoard, decisionFile } from '../claude-delegate/scripts/design-comparison.mjs';
 import { analyzeProject } from '../claude-delegate/scripts/design-analysis.mjs';
 import { usageDecision, designOutcome, prepare, verifyFreshness, selectAttempt, checkedEnvironment, buildArguments, findClaude, capture, run, configuredModel, claudeResetAt } from '../claude-delegate/scripts/claude-review.mjs';
 import { executeTool, collectChanges } from '../claude-delegate/scripts/implementation-server.mjs';
@@ -1159,6 +1160,13 @@ test('design analysis does not pass project text or read outside the selected ro
   assert.deepEqual(summary.colors,['#ABC123']);
   assert(!JSON.stringify(summary).includes('private'));
   assert.throws(()=>analyzeProject({root:f.root,files:['../theme.css']}));
+  fs.writeFileSync(path.join(f.root,'theme.css'),':root {--face:#fffffe;--ctl-h:34px;--private-token:#123456}:root[data-theme="dark"]{--face:#212224}:root[data-density=compact]{--ctl-h:30px}');
+  fs.writeFileSync(path.join(f.root,'theme.rs'),'pub const RADIUS_CARD: u8 = 6; let (bg,text) = if dark { (rgb(0,0,1), Color32::WHITE) } else { (Color32::WHITE, rgb(2,0,0)) };');
+  fs.writeFileSync(path.join(f.root,'app_spacing.dart'),'static const double md = 16;');
+  const {tokens} = analyzeProject({root:f.root,files:['theme.css','theme.rs','app_spacing.dart']}).summary;
+  assert.deepEqual(tokens.base,{face:'#fffffe','ctl-h':'34px','radius-card':'6','space-md':'16'});
+  assert.equal(tokens.compact['ctl-h'],'30px');
+  assert.deepEqual([tokens.dark.face,tokens.dark.bg,tokens.light.text],['#212224','#000001','#020000']);
 });
 
 test('versioned design keeps edits, checks counts and hands only the approved board to implementation', async t => {
@@ -1201,6 +1209,25 @@ test('versioned design keeps edits, checks counts and hands only the approved bo
     fs.writeFileSync(path.join(dir,'result.json'),JSON.stringify(result));
     return dir;
   }
+  const defaults = designPlan({},f.base);
+  assert.equal(defaults.count,5);
+  assert.equal(defaults.comparison,true);
+  assert.equal(designPlan({count:2,comparison:false},f.base).comparison,false);
+  assert.throws(()=>designPlan({screens:[path.join(f.base,'missing.png')]},f.base),/context/);
+  const variants = ['A','B','C','D','E'].map(id=>id+'.dc.html');
+  const rows = variants.map((file,i)=>({file,name:file,change:'move '+i,benefit:'visible',cost:'space',scores:[20+i,20,14,7,8,4]}));
+  const data = {baseline:'<script>example</script>',winner:variants[4],why:'least change',check:'narrow layout',rows};
+  assert.throws(()=>comparisonBoard({...data,winner:variants[0]},variants),/highest/);
+  assert.throws(()=>comparisonBoard({...data,rows:rows.slice(1)},variants));
+  const decision = comparisonBoard(data,variants);
+  assert(!decision.includes(data.baseline));
+  const designs = Object.fromEntries(variants.map((file,i)=>[file,'variant '+i]));
+  const layout = names=>JSON.stringify({boards:Object.fromEntries(names.map(name=>[name,{}]))});
+  assert.throws(()=>publish('missing-comparison',{}, {'canvas.json':layout(variants),...designs}),/comparison/);
+  const compared = publish('compared',{}, {'canvas.json':layout([...variants,decisionFile]),...designs,[decisionFile]:decision});
+  const actual = JSON.parse(fs.readFileSync(path.join(compared,'result.json')));
+  assert.deepEqual(actual.variants,variants);
+  assert.equal(actual.recommended,data.winner);
   const first = {'canvas.json':JSON.stringify(canvas),[board]:'original'};
   assert.throws(()=>publish('incomplete',{count:3},first),/Expected 3/);
   const parentRun = publish('v1',{count:1},first);

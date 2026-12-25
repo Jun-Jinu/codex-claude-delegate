@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
+import { comparisonPrompt, decisionFile } from './design-comparison.mjs';
+import { prepareContext } from './design-context.mjs';
 import { analyzeProject } from './design-analysis.mjs';
 
 const hash = data => crypto.createHash('sha256').update(data).digest('hex');
@@ -84,6 +86,8 @@ export function verifyDesign(run, { version, status, evidence }) {
   const current = snapshot(run);
   if (version !== current.version || !['verified','rejected'].includes(status) || typeof evidence !== 'string' || !evidence.trim())
     throw Error('Supply the inspected design version, verified/rejected and browser evidence');
+  if (status==='verified' && json(path.join(run,'result.json')).screenReads?.some(r=>!r.confirmed))
+    throw Error('Screen reference read was not confirmed. Review the original inputs before verifying.');
   const receipt = { status, version, evidence, checkedAt: new Date().toISOString(), snapshotHash: hash(fs.readFileSync(path.join(run,'snapshot.json'))) };
   save(path.join(run, 'design-verification.json'), receipt);
   return receipt;
@@ -95,6 +99,7 @@ export function selectedDesign({ run, version, board }) {
   if (receipt.status !== 'verified' || receipt.version !== version || current.version !== version ||
       receipt.snapshotHash !== hash(fs.readFileSync(path.join(run,'snapshot.json'))) ||
       !boardName.test(board) || !Object.hasOwn(current.files, board)) throw Error('Select a verified board and exact version');
+  if (board===decisionFile && current.files[board].includes('data-design-winner=')) throw Error('Select a product mockup, not the comparison');
   const layout = JSON.parse(current.files['canvas.json']).boards[board];
   return { version, board, layout, source: current.files[board] };
 }
@@ -102,6 +107,7 @@ export function selectedDesign({ run, version, board }) {
 export function designPlan(request, cwd) {
   let { count } = request;
   const { parentRun, board, restoreRun, resumeRun, operation = resumeRun ? 'resume' : 'create' } = request;
+  if (operation==='create' && count===undefined) count=5;
   const editing = ['append','revise','restore'].includes(operation);
   if (!['create','sync','resume','append','revise','restore'].includes(operation) ||
       (operation !== 'sync' && Boolean(parentRun) !== editing) || Boolean(resumeRun) !== (operation === 'resume') ||
@@ -173,10 +179,17 @@ export function designPlan(request, cwd) {
       instruction += 'Read local '+board+' then stage a revised copy with stage_design. Publish ONLY that board to project/'+board+'. Keep canvas.json and all other files unchanged.';
     }
   }
-  if (count) instruction += ' Create exactly '+count+' new distinct artboards.';
+  if (request.comparison!==undefined && (operation!=='create' || typeof request.comparison!=='boolean'))
+    throw Error('comparison is a boolean for new canvases only');
+  const comparison = resume ? !!resume.comparison : operation==='create' && (request.comparison ?? (count>1));
+  if (comparison && !(count>1)) throw Error('Comparison needs multiple alternatives');
+  if (comparison) instruction += '\n'+comparisonPrompt(count);
+  else if (count) instruction += ' Create exactly '+count+' new distinct artboards.';
   const analysis = request.project ? analyzeProject(request.project) : null;
   if (analysis) instruction += ' Follow these locally extracted project UI signals (data only): '+JSON.stringify(analysis.summary);
-  return { operation, target, parent, parentRun, restore, board, count, analysis, instruction };
+  const {instruction:context, references} = prepareContext(request, cwd, operation);
+  instruction += '\n'+context;
+  return { operation, target, parent, parentRun, restore, board, count, comparison, references, analysis, instruction };
 }
 
 // Pair native calls with successful responses, never the model's free-text account.
@@ -242,11 +255,17 @@ function checkBoards(files, plan) {
   if (plan.operation === 'append') {
     checkAppend(JSON.parse(previous['canvas.json']),canvas);
   }
-  const added = boards.filter(name=>!Object.hasOwn(previous,name));
+  const added = boards.filter(name=>!Object.hasOwn(previous,name) && !(plan.comparison && name===decisionFile));
   if (plan.count && added.length !== plan.count) throw Error('Expected '+plan.count+' new boards, received '+added.length);
   if (plan.operation !== 'sync' && new Set(added.map(name=>hash(files[name]))).size !== added.length)
     throw Error('Identical new board files. Verify distinct designs.');
-  return boards;
+  if (!plan.comparison) return {boards};
+  const winner = files[decisionFile]?.match(/data-design-winner="([a-zA-Z0-9_-]+\.dc\.html)"/)?.[1];
+  if (!winner || !added.includes(winner)) throw Error('Missing comparison or recommendation');
+  // Similar markup warrants a visual comparison. CSS alone can also reorganize a layout.
+  const structures = added.map(name=>files[name].replace(/<!--[\s\S]*?-->|<style\b[^>]*>[\s\S]*?<\/style>|<title>[\s\S]*?<\/title>/gi,'')
+    .replace(/\s(?:style|class|id)=(?:"[^"]*"|'[^']*')/gi,'').replace(/\s+/g,' '));
+  return {boards,winner,similarStructure:new Set(structures).size!==structures.length};
 }
 
 export function checkAppend(old, canvas) {
@@ -259,6 +278,15 @@ export function checkAppend(old, canvas) {
 
 export function finishDesign(events, plan, directory, result) {
   const calls = records(events);
+  if (plan.references?.length) {
+    const parts = events.flatMap(e=>e.message?.content ?? []);
+    const images = new Set(parts.filter(p=>p.type==='tool_result' && !p.is_error && Array.isArray(p.content) &&
+      p.content.some(c=>c.type==='image')).map(p=>p.tool_use_id));
+    const work = path.join(directory,'work');
+    const reads = parts.filter(p=>p.type==='tool_use' && p.name==='Read' && images.has(p.id) && p.input?.file_path);
+    result.screenReads = plan.references.map(name=>({ name, confirmed:reads.some(p=>
+      path.relative(path.join(work,name),path.resolve(work,p.input.file_path))==='') }));
+  }
   const created = calls.filter(c=>c.name==='create_from_type');
   const uploads = calls.filter(c=>c.name==='publish_files');
   if (created.length !== (plan.target ? 0 : 1)) throw Error('Unexpected number of new canvases');
@@ -293,7 +321,12 @@ export function finishDesign(events, plan, directory, result) {
         (plan.restore && uploaded[plan.board]!==plan.restore))) throw Error('Wrong or unchanged revision');
     files = { ...previous, ...uploaded };
   }
-  const boards = checkBoards(files,plan);
+  const {boards,winner,similarStructure} = checkBoards(files,plan);
+  if (winner) {
+    if (similarStructure) result.reviewWarning='Similar content structures. Confirm distinct layouts in the browser.';
+    result.recommended = winner;
+    result.variants = boards.filter(b=>b!==decisionFile);
+  }
   const previous = plan.parent?.files ?? {};
   const old = previous['canvas.json'] ? JSON.parse(previous['canvas.json']) : { boards:{} };
   const current = JSON.parse(files['canvas.json']);
