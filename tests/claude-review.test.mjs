@@ -1181,7 +1181,7 @@ test('versioned design keeps edits, checks counts and hands only the approved bo
     const plan = designPlan(request,cwd);
     const entries = Object.entries(files).map(([name,content])=>{
       const local = path.join(cwd,name);
-      if (plan.restore) assert.equal(fs.readFileSync(local,'utf8'),content);
+      if (plan.restore || plan.corrections) assert.equal(fs.readFileSync(local,'utf8'),content);
       else fs.writeFileSync(local,content);
       return {path:local,as:'project/'+name};
     });
@@ -1228,6 +1228,16 @@ test('versioned design keeps edits, checks counts and hands only the approved bo
   const actual = JSON.parse(fs.readFileSync(path.join(compared,'result.json')));
   assert.deepEqual(actual.variants,variants);
   assert.equal(actual.recommended,data.winner);
+  const patch = {operation:'correct',parentRun:compared,version:'compared',
+    corrections:{'A.dc.html':[['variant 0','new $&']],'B.dc.html':[['variant 1','second']]}};
+  const expected = {'A.dc.html':'new $&','B.dc.html':'second'};
+  const corrected = publish('fixed',patch,expected);
+  assert.deepEqual(designHistory(corrected)[0].changes,
+    {added:[],removed:[],modified:Object.keys(expected),layout:[]});
+  assert.throws(()=>publish('partial-fix',patch,{'A.dc.html':'new $&'}),/differ/);
+  assert.throws(()=>publish('stale-fix',patch,expected,'other'),/changed/);
+  assert.throws(()=>designPlan({...patch,corrections:{'canvas.json':[['boards','other']]}},f.base),/target/);
+  assert.throws(()=>designPlan({...patch,corrections:{'A.dc.html':[['a','b']]}},f.base),/exactly once/);
   const first = {'canvas.json':JSON.stringify(canvas),[board]:'original'};
   assert.throws(()=>publish('incomplete',{count:3},first),/Expected 3/);
   const parentRun = publish('v1',{count:1},first);

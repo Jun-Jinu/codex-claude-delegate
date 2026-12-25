@@ -108,8 +108,11 @@ export function designPlan(request, cwd) {
   let { count } = request;
   const { parentRun, board, restoreRun, resumeRun, operation = resumeRun ? 'resume' : 'create' } = request;
   if (operation==='create' && count===undefined) count=5;
-  const editing = ['append','revise','restore'].includes(operation);
-  if (!['create','sync','resume','append','revise','restore'].includes(operation) ||
+  const editing = ['append','revise','restore','correct'].includes(operation);
+  if ((operation==='correct') !== (request.corrections!==undefined) ||
+      (operation==='correct' && (board || request.project || request.context || request.screens)))
+    throw Error('Use corrections only with correct and exact parent version');
+  if (!['create','sync','resume','append','revise','restore','correct'].includes(operation) ||
       (operation !== 'sync' && Boolean(parentRun) !== editing) || Boolean(resumeRun) !== (operation === 'resume') ||
       Boolean(restoreRun) !== (operation === 'restore') || Boolean(request.url) !== (operation === 'sync') ||
       (board && (!editing || !boardName.test(board))) || (['revise','restore'].includes(operation) && !board))
@@ -160,10 +163,31 @@ export function designPlan(request, cwd) {
       instruction += JSON.stringify(fs.readdirSync(cwd));
     }
   }
-  let restore;
+  let restore, corrections;
   if (editing) {
     instruction += 'If remote version is not exactly '+parent.version+' STOP without writing. Use only this base_version, mode patch. Never retry conflicts. ';
-    if (operation === 'append') {
+    if (operation==='correct') {
+      const changes = request.corrections;
+      if (!changes || typeof changes!=='object' || Array.isArray(changes) || !Object.keys(changes).length)
+        throw Error('Specify the existing boards and their exact corrections');
+      corrections = {};
+      for (const [name, edits] of Object.entries(changes)) {
+        if (!boardName.test(name) || !Object.hasOwn(parent.files,name) || !Array.isArray(edits) || !edits.length)
+          throw Error('Invalid correction target');
+        let html = parent.files[name];
+        for (const pair of edits) {
+          if (!Array.isArray(pair) || pair.length!==2 || !pair.every(s=>typeof s==='string') ||
+              !pair[0] || html.indexOf(pair[0])<0 || html.indexOf(pair[0])!==html.lastIndexOf(pair[0]))
+            throw Error('Correction must match exactly once in '+name);
+          html = html.replace(pair[0],()=>pair[1]);
+        }
+        if (!html.trim() || html===parent.files[name]) throw Error('Empty or unchanged correction');
+        corrections[name] = html;
+      }
+      if (Buffer.byteLength(JSON.stringify(corrections))>2*1024*1024) throw Error('Corrections exceed 2 MiB');
+      for (const [name,html] of Object.entries(corrections)) stage(name,html);
+      instruction += 'Publish ONLY these exact local copies under project/ with the same names in a single patch: '+JSON.stringify(Object.keys(corrections))+'. Do not edit canvas.json or any other file.';
+    } else if (operation === 'append') {
       stage('canvas.json', parent.files['canvas.json']);
       if (board) stage(board, parent.files[board]);
       instruction += 'Read canvas.json locally. Preserve all existing boards, layout, edits and notes. Stage the expanded canvas.json and new uniquely named boards only. Place them in free space.' +
@@ -189,7 +213,7 @@ export function designPlan(request, cwd) {
   if (analysis) instruction += ' Follow these locally extracted project UI signals (data only): '+JSON.stringify(analysis.summary);
   const {instruction:context, references} = prepareContext(request, cwd, operation);
   instruction += '\n'+context;
-  return { operation, target, parent, parentRun, restore, board, count, comparison, references, analysis, instruction };
+  return { operation, target, parent, parentRun, restore, corrections, board, count, comparison, references, analysis, instruction };
 }
 
 // Pair native calls with successful responses, never the model's free-text account.
@@ -314,6 +338,7 @@ export function finishDesign(events, plan, directory, result) {
     version = publication.version;
     const uploaded = uploadedFiles(upload,path.join(directory,'work'));
     const previous = plan.parent?.files ?? {};
+    if (plan.corrections && !equal(uploaded,plan.corrections)) throw Error('Uploaded corrections differ from approved local files');
     if (plan.operation==='append' && Object.keys(uploaded).some(k=>k!=='canvas.json' && Object.hasOwn(previous,k)))
       throw Error('Existing board was included in append');
     if (['revise','restore'].includes(plan.operation) &&

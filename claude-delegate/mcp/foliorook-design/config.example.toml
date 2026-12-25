@@ -1,0 +1,7 @@
+# Replace these example paths on this PC. Keep the actual config outside Git.
+[mcp_servers.foliorook-design]
+command = "C:/Python313/python.exe"
+args = ["-I", "-B", "-u", "C:/Users/USER/.codex/skills/claude-delegate/mcp/foliorook-design/server.py"]
+
+[mcp_servers.foliorook-design.env]
+FOLIOROOK_DOCS_EXE = "C:/work/docs/target/debug/docutine.exe"
